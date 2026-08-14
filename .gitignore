@@ -1,0 +1,7 @@
+/dist/
+/.cache/
+/.vscode/
+/node_modules/
+/coverage.out
+*.log
+.DS_Store

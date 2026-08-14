@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            asset: linux-amd64
+            extension: ""
+          - runner: ubuntu-24.04-arm
+            asset: linux-arm64
+            extension: ""
+          - runner: macos-15-intel
+            asset: darwin-amd64
+            extension: ""
+          - runner: macos-latest
+            asset: darwin-arm64
+            extension: ""
+          - runner: windows-latest
+            asset: windows-amd64
+            extension: .exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - name: Build native extension
+        shell: bash
+        env:
+          GH_FLOW_BINARY: dist/gh-flow_${{ github.ref_name }}_${{ matrix.asset }}${{ matrix.extension }}
+          GH_FLOW_RELEASE: "1"
+          GH_FLOW_VERSION: ${{ github.ref_name }}
+        run: bun run script/build.ts "$GH_FLOW_BINARY"
+      - name: Smoke test native extension
+        shell: bash
+        env:
+          GH_FLOW_BINARY: dist/gh-flow_${{ github.ref_name }}_${{ matrix.asset }}${{ matrix.extension }}
+        run: bash script/smoke-cli.sh "$GITHUB_REF_NAME" "$GH_FLOW_BINARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gh-flow-${{ matrix.asset }}
+          path: dist/gh-flow_${{ github.ref_name }}_${{ matrix.asset }}${{ matrix.extension }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gh-flow-*
+          path: dist
+          merge-multiple: true
+      - name: Validate assets and generate checksums
+        run: bun run script/release-assets.ts dist "$GITHUB_REF_NAME"
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/*
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
+
+  install-smoke:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux-amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15-intel
+            platform: darwin-amd64
+          - runner: macos-latest
+            platform: darwin-arm64
+          - runner: windows-latest
+            platform: windows-amd64
+    name: Install smoke (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install and run the released extension in isolation
+        shell: bash
+        env:
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-flow-smoke/config
+          GH_NO_EXTENSION_UPDATE_NOTIFIER: "1"
+          GH_NO_UPDATE_NOTIFIER: "1"
+          GH_PROMPT_DISABLED: "1"
+          GH_TOKEN: ${{ github.token }}
+          XDG_CACHE_HOME: ${{ runner.temp }}/gh-flow-smoke/cache
+          XDG_DATA_HOME: ${{ runner.temp }}/gh-flow-smoke/data
+          XDG_STATE_HOME: ${{ runner.temp }}/gh-flow-smoke/state
+        run: |
+          set -euo pipefail
+
+          extension_path="$XDG_DATA_HOME/gh/extensions/gh-flow"
+          if [[ -e "$extension_path" ]]; then
+            echo "Isolated extension directory was not clean: $extension_path" >&2
+            exit 1
+          fi
+
+          gh extension install "$GITHUB_REPOSITORY" --pin "$GITHUB_REF_NAME"
+
+          if [[ ! -e "$extension_path" ]]; then
+            echo "GitHub CLI did not install gh-flow into the isolated data directory." >&2
+            exit 1
+          fi
+
+          bash script/smoke-cli.sh "$GITHUB_REF_NAME" gh flow
+          gh extension remove flow
+
+          if [[ -e "$extension_path" ]]; then
+            echo "GitHub CLI did not remove gh-flow from the isolated data directory." >&2
+            exit 1
+          fi
