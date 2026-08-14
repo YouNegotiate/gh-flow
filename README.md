@@ -20,6 +20,25 @@ The first complete workflow will be:
 
 Release binaries will not require Bun. Development checkouts use the root launcher script.
 
+## Install
+
+Install the latest native release through GitHub CLI:
+
+```bash
+gh extension install YouNegotiate/gh-flow
+gh flow doctor
+gh flow
+```
+
+Upgrade or remove it with the standard extension commands:
+
+```bash
+gh extension upgrade flow
+gh extension remove flow
+```
+
+Native releases support Linux (`amd64` and `arm64`), macOS (`amd64` and Apple Silicon), and Windows (`amd64`). The installer selects the matching release asset automatically; Bun is only required when running from source.
+
 ## Run from source
 
 ```bash
@@ -81,6 +100,8 @@ bun run build
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the package and interaction architecture.
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
 
 ## Stack
 
