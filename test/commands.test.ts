@@ -16,5 +16,8 @@ describe("filterCommands", () => {
     expect(filterCommands("merge")[0]?.intent).toBe("write");
     expect(filterCommands("status runs")[0]?.intent).toBe("read");
     expect(filterCommands("keyboard help")[0]?.intent).toBe("local");
+    expect(filterCommands("approve pull request")[0]?.intent).toBe("write");
+    expect(filterCommands("request changes")[0]?.intent).toBe("write");
+    expect(filterCommands("leave review comment")[0]?.intent).toBe("write");
   });
 });

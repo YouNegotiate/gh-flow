@@ -31,7 +31,14 @@ export async function executeActionPlan(
   action: ActionPlan,
   runGh: GhRunner = gh,
 ): Promise<string> {
-  if (action.id !== "merge-pr")
+  if (
+    ![
+      "merge-pr",
+      "review-approve",
+      "review-request-changes",
+      "review-comment",
+    ].includes(action.id)
+  )
     throw new Error(`Unsupported GitHub action: ${action.id}`);
   if (action.equivalentCommand[0] !== "gh")
     throw new Error("GitHub actions must use the gh executable");

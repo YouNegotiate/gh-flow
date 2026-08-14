@@ -3,6 +3,7 @@ import {
   InputRenderable,
   RGBA,
   ScrollBoxRenderable,
+  TextareaRenderable,
   TextAttributes,
   type KeyEvent,
 } from "@opentui/core";
@@ -24,12 +25,13 @@ import {
   onMount,
 } from "solid-js";
 import { createStore } from "solid-js/store";
-import { mergePlan } from "./actions";
+import { mergePlan, reviewPlan, type ReviewKind } from "./actions";
 import { recordActionEvent } from "./audit";
 import type { Config } from "./cli";
 import { commands, filterCommands, type Command } from "./commands";
 import type {
   ActionPlan,
+  ChangedFile,
   Check,
   PullRequest,
   Section,
@@ -37,7 +39,11 @@ import type {
   StackData,
   WorkspaceData,
 } from "./domain";
-import { executeActionPlan, loadWorkspace } from "./github";
+import {
+  executeActionPlan,
+  loadPullRequestFiles,
+  loadWorkspace,
+} from "./github";
 import { describeStackContext } from "./stack";
 import { theme, transparent } from "./theme";
 import {
@@ -46,9 +52,15 @@ import {
   type WorkspaceStatus,
 } from "./workspace-state";
 
-type Overlay = "none" | "palette" | "help" | "confirm";
+type Overlay = "none" | "palette" | "help" | "review-compose" | "confirm";
 type View = "inbox" | "detail" | "stack";
 type ToastTone = "info" | "success" | "warning" | "error";
+type FileMode = "list" | "diff";
+
+type FileLoadState =
+  | { status: "loading"; files: ChangedFile[] }
+  | { status: "ready"; files: ChangedFile[] }
+  | { status: "error"; files: ChangedFile[]; error: string };
 
 type ToastState = {
   message: string;
@@ -74,6 +86,13 @@ type Store = {
   action?: ActionPlan;
   actionRunning: boolean;
   actionError?: string;
+  fileStates: Record<string, FileLoadState>;
+  fileSelected: number;
+  fileMode: FileMode;
+  diffLine: number;
+  reviewKind?: ReviewKind;
+  reviewBody: string;
+  reviewError?: string;
 };
 
 const sectionLabels: Record<Section, string> = {
@@ -113,9 +132,15 @@ function App(props: { config: Config }) {
     refreshing: false,
     paletteIndex: 0,
     actionRunning: false,
+    fileStates: {},
+    fileSelected: 0,
+    fileMode: "list",
+    diffLine: 0,
+    reviewBody: "",
   });
   const [query, setQuery] = createSignal("");
   let paletteInput: InputRenderable | undefined;
+  let reviewInput: TextareaRenderable | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
   const selected = createMemo(
@@ -124,6 +149,16 @@ function App(props: { config: Config }) {
   const stack = createMemo(() => {
     const context = store.workspace?.stack;
     return context?.status === "ready" ? context.data : undefined;
+  });
+  const selectedFileKey = createMemo(() => {
+    const pullRequest = selected();
+    return pullRequest
+      ? `${pullRequest.repository}#${pullRequest.number}`
+      : undefined;
+  });
+  const selectedFiles = createMemo(() => {
+    const key = selectedFileKey();
+    return key ? store.fileStates[key] : undefined;
   });
   const filtered = createMemo(() =>
     filterCommands(query()).slice(0, dimensions().height < 30 ? 7 : 9),
@@ -184,6 +219,10 @@ function App(props: { config: Config }) {
         },
       );
       setStore("workspace", workspace);
+      setStore("fileStates", {});
+      setStore("fileSelected", 0);
+      setStore("fileMode", "list");
+      setStore("diffLine", 0);
       setStore("repository", workspace.repository);
       setStore("selected", 0);
       if (store.view === "stack" && workspace.stack?.status !== "ready")
@@ -236,9 +275,13 @@ function App(props: { config: Config }) {
   function closeOverlay(message?: string) {
     if (store.actionRunning) return;
     paletteInput?.blur();
+    reviewInput?.blur();
     setStore("overlay", "none");
     setStore("action", undefined);
     setStore("actionError", undefined);
+    setStore("reviewKind", undefined);
+    setStore("reviewBody", "");
+    setStore("reviewError", undefined);
     if (message) showToast(message);
   }
 
@@ -260,6 +303,9 @@ function App(props: { config: Config }) {
     if (!store.workspace?.pullRequests[index]) return;
     setStore("selected", index);
     setStore("section", "overview");
+    setStore("fileSelected", 0);
+    setStore("fileMode", "list");
+    setStore("diffLine", 0);
     setStore("backView", backView);
     setStore("view", "detail");
   }
@@ -333,6 +379,104 @@ function App(props: { config: Config }) {
       setStore("backView", store.view === "stack" ? "stack" : "inbox");
     setStore("view", "detail");
     setStore("section", section);
+    if (section === "files") void ensureFiles();
+  }
+
+  async function ensureFiles(options: { force?: boolean } = {}) {
+    const pullRequest = selected();
+    if (!pullRequest) return;
+    const key = `${pullRequest.repository}#${pullRequest.number}`;
+    const current = store.fileStates[key];
+    if (
+      !options.force &&
+      (current?.status === "loading" || current?.status === "ready")
+    )
+      return;
+
+    setStore("fileStates", key, {
+      status: "loading",
+      files: current?.files ?? [],
+    });
+    try {
+      const files = await loadPullRequestFiles(
+        pullRequest.repository,
+        pullRequest.number,
+      );
+      setStore("fileStates", key, { status: "ready", files });
+      setStore("fileSelected", (index) =>
+        Math.max(0, Math.min(index, files.length - 1)),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStore("fileStates", key, {
+        status: "error",
+        files: current?.files ?? [],
+        error: message.split("\n")[0],
+      });
+      showToast(`Changed files failed — ${message.split("\n")[0]}`, "error");
+    }
+  }
+
+  function moveFile(direction: number, wrap = true) {
+    const count = selectedFiles()?.files.length ?? 0;
+    if (!count) return;
+    setStore(
+      "fileSelected",
+      wrap
+        ? (store.fileSelected + direction + count) % count
+        : Math.max(0, Math.min(count - 1, store.fileSelected + direction)),
+    );
+    if (store.fileMode === "diff") setStore("diffLine", 0);
+  }
+
+  function openSelectedFile() {
+    const file = selectedFiles()?.files[store.fileSelected];
+    if (!file) return;
+    setStore("fileMode", "diff");
+    setStore("diffLine", 0);
+  }
+
+  function moveDiffLine(direction: number) {
+    const file = selectedFiles()?.files[store.fileSelected];
+    const count = file?.patch?.split("\n").length ?? 0;
+    if (!count) return;
+    setStore(
+      "diffLine",
+      Math.max(0, Math.min(count - 1, store.diffLine + direction)),
+    );
+  }
+
+  function openReviewComposer(kind: ReviewKind) {
+    const pullRequest = selected();
+    if (!pullRequest) {
+      showToast("No pull request selected", "warning");
+      return;
+    }
+    paletteInput?.blur();
+    setStore("reviewKind", kind);
+    setStore("reviewBody", "");
+    setStore("reviewError", undefined);
+    setStore("overlay", "review-compose");
+    setTimeout(() => reviewInput?.focus(), 1);
+  }
+
+  function prepareReviewAction() {
+    const pullRequest = selected();
+    const kind = store.reviewKind;
+    if (!pullRequest || !kind) return;
+
+    try {
+      const action = reviewPlan(pullRequest, kind, store.reviewBody);
+      reviewInput?.blur();
+      setStore("action", action);
+      setStore("actionRunning", false);
+      setStore("actionError", undefined);
+      setStore("reviewError", undefined);
+      setStore("overlay", "confirm");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStore("reviewError", message);
+    }
   }
 
   async function confirmAction() {
@@ -351,6 +495,9 @@ function App(props: { config: Config }) {
       setStore("actionRunning", false);
       setStore("overlay", "none");
       setStore("action", undefined);
+      setStore("reviewKind", undefined);
+      setStore("reviewBody", "");
+      setStore("reviewError", undefined);
       const refreshed = await refresh({ announce: false });
       showToast(
         refreshed
@@ -389,6 +536,12 @@ function App(props: { config: Config }) {
         setStore("overlay", "confirm");
         return;
       }
+      case "approve":
+        return openReviewComposer("approve");
+      case "request-changes":
+        return openReviewComposer("request-changes");
+      case "comment":
+        return openReviewComposer("comment");
       case "refresh":
         closeOverlay("Refreshing from GitHub…");
         void refresh();
@@ -430,6 +583,14 @@ function App(props: { config: Config }) {
 
     if (store.overlay === "help") {
       if (["escape", "q", "?"].includes(key.name)) closeOverlay();
+      return;
+    }
+
+    if (store.overlay === "review-compose") {
+      if (key.name === "escape") {
+        key.preventDefault();
+        closeOverlay("Cancelled — nothing changed");
+      }
       return;
     }
 
@@ -496,6 +657,52 @@ function App(props: { config: Config }) {
       }
       return;
     }
+
+    if (
+      store.section === "files" &&
+      selectedFiles()?.status === "error" &&
+      key.name === "r"
+    )
+      return void ensureFiles({ force: true });
+
+    if (store.section === "files" && selectedFiles()?.status === "ready") {
+      if (store.fileMode === "diff") {
+        if (["j", "down"].includes(key.name)) return moveDiffLine(1);
+        if (["k", "up"].includes(key.name)) return moveDiffLine(-1);
+        if (key.name === "pagedown") return moveDiffLine(pageSize());
+        if (key.name === "pageup") return moveDiffLine(-pageSize());
+        if (key.name === "home") return setStore("diffLine", 0);
+        if (key.name === "end") {
+          const file = selectedFiles()?.files[store.fileSelected];
+          return setStore(
+            "diffLine",
+            Math.max(0, (file?.patch?.split("\n").length ?? 1) - 1),
+          );
+        }
+        if (key.name === "n") return moveFile(1);
+        if (key.name === "p") return moveFile(-1);
+        if (["escape", "backspace", "b", "left"].includes(key.name)) {
+          setStore("fileMode", "list");
+          return;
+        }
+      } else {
+        if (["j", "down"].includes(key.name)) return moveFile(1);
+        if (["k", "up"].includes(key.name)) return moveFile(-1);
+        if (key.name === "pagedown") return moveFile(pageSize(), false);
+        if (key.name === "pageup") return moveFile(-pageSize(), false);
+        if (key.name === "home") return setStore("fileSelected", 0);
+        if (key.name === "end")
+          return setStore(
+            "fileSelected",
+            Math.max(0, (selectedFiles()?.files.length ?? 1) - 1),
+          );
+        if (["return", "right"].includes(key.name)) return openSelectedFile();
+      }
+    }
+
+    if (key.name === "a") return openReviewComposer("approve");
+    if (key.name === "x") return openReviewComposer("request-changes");
+    if (key.name === "t") return openReviewComposer("comment");
 
     if (["escape", "backspace", "b", "left"].includes(key.name)) {
       setStore("view", store.backView);
@@ -587,9 +794,18 @@ function App(props: { config: Config }) {
                   <PullRequestDetail
                     pullRequest={selected()}
                     section={store.section}
+                    files={selectedFiles()}
+                    fileSelected={store.fileSelected}
+                    fileMode={store.fileMode}
+                    diffLine={store.diffLine}
                     dense={dense()}
                     narrow={narrow()}
                     onSection={showSection}
+                    onFileSelect={(index) => setStore("fileSelected", index)}
+                    onFileOpen={() => openSelectedFile()}
+                    onFilesBack={() => setStore("fileMode", "list")}
+                    onFilesRetry={() => void ensureFiles({ force: true })}
+                    onReview={openReviewComposer}
                     onMerge={() =>
                       execute(commands.find((item) => item.id === "merge")!)
                     }
@@ -607,6 +823,8 @@ function App(props: { config: Config }) {
       <StatusBar
         status={store.view === "stack" ? "ready" : store.status}
         view={store.view}
+        section={store.section}
+        fileMode={store.fileMode}
         dense={dense()}
         narrow={narrow()}
       />
@@ -629,7 +847,31 @@ function App(props: { config: Config }) {
         />
       </Show>
       <Show when={store.overlay === "help"}>
-        <HelpDialog view={store.view} onClose={() => closeOverlay()} />
+        <HelpDialog
+          view={store.view}
+          section={store.section}
+          fileMode={store.fileMode}
+          onClose={() => closeOverlay()}
+        />
+      </Show>
+      <Show
+        when={
+          store.overlay === "review-compose" && store.reviewKind && selected()
+        }
+      >
+        <ReviewComposer
+          pullRequest={selected()!}
+          kind={store.reviewKind!}
+          body={store.reviewBody}
+          error={store.reviewError}
+          onBody={(value) => {
+            setStore("reviewBody", value);
+            setStore("reviewError", undefined);
+          }}
+          onInput={(input) => (reviewInput = input)}
+          onContinue={prepareReviewAction}
+          onClose={() => closeOverlay("Cancelled — nothing changed")}
+        />
       </Show>
       <Show when={store.overlay === "confirm" && store.action}>
         <ActionDialog
@@ -1093,9 +1335,18 @@ function stackBranchState(branch: StackBranch): {
 function PullRequestDetail(props: {
   pullRequest?: PullRequest;
   section: Section;
+  files?: FileLoadState;
+  fileSelected: number;
+  fileMode: FileMode;
+  diffLine: number;
   dense: boolean;
   narrow: boolean;
   onSection: (section: Section) => void;
+  onFileSelect: (index: number) => void;
+  onFileOpen: () => void;
+  onFilesBack: () => void;
+  onFilesRetry: () => void;
+  onReview: (kind: ReviewKind) => void;
   onMerge: () => void;
 }) {
   return (
@@ -1110,6 +1361,23 @@ function PullRequestDetail(props: {
       {(pullRequest: () => PullRequest) => {
         const state = () => pullRequestState(pullRequest());
         const next = () => nextStep(pullRequest());
+        const detail = () => (
+          <DetailSection
+            pullRequest={pullRequest()}
+            section={props.section}
+            files={props.files}
+            fileSelected={props.fileSelected}
+            fileMode={props.fileMode}
+            diffLine={props.diffLine}
+            dense={props.dense}
+            onFileSelect={props.onFileSelect}
+            onFileOpen={props.onFileOpen}
+            onFilesBack={props.onFilesBack}
+            onFilesRetry={props.onFilesRetry}
+            onReview={props.onReview}
+            onMerge={props.onMerge}
+          />
+        );
         return (
           <box
             flexGrow={1}
@@ -1194,17 +1462,20 @@ function PullRequestDetail(props: {
               </For>
             </box>
 
-            <scrollbox
-              flexGrow={1}
-              paddingTop={1}
-              scrollbarOptions={{ visible: false }}
+            <Show
+              when={props.section === "files"}
+              fallback={
+                <scrollbox
+                  flexGrow={1}
+                  paddingTop={1}
+                  scrollbarOptions={{ visible: false }}
+                >
+                  {detail()}
+                </scrollbox>
+              }
             >
-              <DetailSection
-                pullRequest={pullRequest()}
-                section={props.section}
-                onMerge={props.onMerge}
-              />
-            </scrollbox>
+              {detail()}
+            </Show>
           </box>
         );
       }}
@@ -1215,6 +1486,16 @@ function PullRequestDetail(props: {
 function DetailSection(props: {
   pullRequest: PullRequest;
   section: Section;
+  files?: FileLoadState;
+  fileSelected: number;
+  fileMode: FileMode;
+  diffLine: number;
+  dense: boolean;
+  onFileSelect: (index: number) => void;
+  onFileOpen: () => void;
+  onFilesBack: () => void;
+  onFilesRetry: () => void;
+  onReview: (kind: ReviewKind) => void;
   onMerge: () => void;
 }) {
   const passed = () =>
@@ -1272,27 +1553,17 @@ function DetailSection(props: {
         </box>
       </Match>
       <Match when={props.section === "files"}>
-        <box gap={1} paddingBottom={2}>
-          <text fg={theme.text} attributes={TextAttributes.BOLD}>
-            Changed files
-          </text>
-          <text fg={theme.muted}>
-            {props.pullRequest.changedFiles} files changed ·{" "}
-            <span style={{ fg: theme.success }}>
-              +{props.pullRequest.additions}
-            </span>{" "}
-            <span style={{ fg: theme.danger }}>
-              -{props.pullRequest.deletions}
-            </span>
-          </text>
-          <text fg={theme.muted}>
-            File-level details are not loaded in this version.
-          </text>
-          <text fg={theme.subtle}>
-            gh pr view {props.pullRequest.number} --repo{" "}
-            {props.pullRequest.repository} --web
-          </text>
-        </box>
+        <ChangedFilesView
+          state={props.files}
+          selected={props.fileSelected}
+          mode={props.fileMode}
+          diffLine={props.diffLine}
+          dense={props.dense}
+          onSelect={props.onFileSelect}
+          onOpen={props.onFileOpen}
+          onBack={props.onFilesBack}
+          onRetry={props.onFilesRetry}
+        />
       </Match>
       <Match when={props.section === "conversation"}>
         <box gap={1} paddingBottom={2}>
@@ -1309,23 +1580,387 @@ function DetailSection(props: {
         </box>
       </Match>
       <Match when={props.section === "review"}>
-        <box gap={1} paddingBottom={2}>
+        <box gap={props.dense ? 0 : 1} paddingBottom={2}>
           <text fg={theme.text} attributes={TextAttributes.BOLD}>
-            Review
+            Make a review decision
           </text>
           <text fg={theme.muted}>
-            Read the changes and checks before making a decision.
+            {props.dense
+              ? "Choose an action. Every write is confirmed before GitHub changes."
+              : "Read the changed files and checks, then choose how GitHub should record your review."}
           </text>
-          <text fg={theme.primary} onMouseUp={props.onMerge}>
-            [m] Review and merge on GitHub
-          </text>
-          <text fg={theme.warning}>
-            Write actions always show their target and require confirmation.
-          </text>
+          <box paddingTop={props.dense ? 0 : 1} gap={props.dense ? 0 : 1}>
+            <ReviewChoice
+              shortcut="a"
+              title="Approve"
+              description="Accept the changes; an optional summary can be included"
+              tone={theme.success}
+              dense={props.dense}
+              onSelect={() => props.onReview("approve")}
+            />
+            <ReviewChoice
+              shortcut="x"
+              title="Request changes"
+              description="Block approval and explain what needs another pass"
+              tone={theme.danger}
+              dense={props.dense}
+              onSelect={() => props.onReview("request-changes")}
+            />
+            <ReviewChoice
+              shortcut="t"
+              title="Comment"
+              description="Leave feedback without approving or blocking"
+              tone={theme.primaryBright}
+              dense={props.dense}
+              onSelect={() => props.onReview("comment")}
+            />
+            <ReviewChoice
+              shortcut="m"
+              title="Merge"
+              description="Review the final effects and merge through GitHub"
+              tone={theme.warning}
+              dense={props.dense}
+              onSelect={props.onMerge}
+            />
+          </box>
+          <Show when={!props.dense}>
+            <text fg={theme.subtle}>
+              Every write shows its target, message, effects, and exact gh
+              arguments before execution.
+            </text>
+          </Show>
         </box>
       </Match>
     </Switch>
   );
+}
+
+function ReviewChoice(props: {
+  shortcut: string;
+  title: string;
+  description: string;
+  tone: string;
+  dense: boolean;
+  onSelect?: () => void;
+}) {
+  return (
+    <box
+      flexDirection="row"
+      gap={1}
+      paddingLeft={1}
+      paddingRight={1}
+      backgroundColor={theme.panel}
+      onMouseUp={props.onSelect}
+    >
+      <text width={4} fg={props.tone} attributes={TextAttributes.BOLD}>
+        [{props.shortcut}]
+      </text>
+      <text
+        width={props.dense ? undefined : 18}
+        fg={theme.text}
+        attributes={TextAttributes.BOLD}
+      >
+        {props.title}
+      </text>
+      <Show when={!props.dense}>
+        <text fg={theme.muted}>{props.description}</text>
+      </Show>
+    </box>
+  );
+}
+
+function ChangedFilesView(props: {
+  state?: FileLoadState;
+  selected: number;
+  mode: FileMode;
+  diffLine: number;
+  dense: boolean;
+  onSelect: (index: number) => void;
+  onOpen: () => void;
+  onBack: () => void;
+  onRetry: () => void;
+}) {
+  const files = () => props.state?.files ?? [];
+  const file = () => files()[props.selected];
+
+  return (
+    <Switch>
+      <Match when={!props.state || props.state.status === "loading"}>
+        <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
+          <Spinner />
+          <text fg={theme.text}>Loading changed files</text>
+          <text fg={theme.subtle}>GitHub is preparing the review.</text>
+        </box>
+      </Match>
+      <Match when={props.state?.status === "error"}>
+        <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
+          <text fg={theme.danger} attributes={TextAttributes.BOLD}>
+            Changed files could not be loaded
+          </text>
+          <text fg={theme.muted}>
+            {props.state?.status === "error"
+              ? props.state.error
+              : "Unknown error"}
+          </text>
+          <text fg={theme.primaryBright} onMouseUp={props.onRetry}>
+            [r] Try again
+          </text>
+        </box>
+      </Match>
+      <Match when={props.state?.status === "ready" && props.mode === "diff"}>
+        <FileDiff
+          file={file()}
+          selectedLine={props.diffLine}
+          position={props.selected + 1}
+          total={files().length}
+          onBack={props.onBack}
+        />
+      </Match>
+      <Match when={props.state?.status === "ready"}>
+        <ChangedFileList
+          files={files()}
+          selected={props.selected}
+          dense={props.dense}
+          onSelect={props.onSelect}
+          onOpen={props.onOpen}
+        />
+      </Match>
+    </Switch>
+  );
+}
+
+function ChangedFileList(props: {
+  files: ChangedFile[];
+  selected: number;
+  dense: boolean;
+  onSelect: (index: number) => void;
+  onOpen: () => void;
+}) {
+  let list: ScrollBoxRenderable | undefined;
+
+  createEffect(() => {
+    const index = props.selected;
+    queueMicrotask(() => list?.scrollChildIntoView(`changed-file-${index}`));
+  });
+
+  return (
+    <box flexGrow={1} minHeight={0} paddingTop={1}>
+      <box
+        flexShrink={0}
+        flexDirection="row"
+        justifyContent="space-between"
+        paddingBottom={1}
+      >
+        <text fg={theme.text} attributes={TextAttributes.BOLD}>
+          {props.files.length} changed file{props.files.length === 1 ? "" : "s"}
+        </text>
+        <text fg={theme.subtle}>j/k move · enter inspect</text>
+      </box>
+      <Show
+        when={props.files.length > 0}
+        fallback={
+          <box flexGrow={1} alignItems="center" justifyContent="center">
+            <text fg={theme.muted}>GitHub reported no changed files.</text>
+          </box>
+        }
+      >
+        <scrollbox
+          flexGrow={1}
+          ref={(scrollbox) => (list = scrollbox)}
+          scrollbarOptions={{ visible: false }}
+        >
+          <For each={props.files}>
+            {(file, index) => {
+              const active = () => index() === props.selected;
+              const state = () => changedFileState(file);
+              return (
+                <box
+                  id={`changed-file-${index()}`}
+                  flexDirection="row"
+                  alignItems="center"
+                  gap={1}
+                  paddingLeft={1}
+                  paddingRight={1}
+                  paddingTop={props.dense ? 0 : 1}
+                  paddingBottom={props.dense ? 0 : 1}
+                  backgroundColor={active() ? theme.selected : transparent}
+                  onMouseUp={() => {
+                    if (active()) props.onOpen();
+                    else props.onSelect(index());
+                  }}
+                >
+                  <text fg={active() ? theme.primary : theme.subtle}>
+                    {active() ? "┃" : " "}
+                  </text>
+                  <text
+                    width={3}
+                    fg={state().tone}
+                    attributes={TextAttributes.BOLD}
+                  >
+                    {state().marker}
+                  </text>
+                  <text
+                    flexGrow={1}
+                    minWidth={0}
+                    fg={active() ? theme.text : theme.muted}
+                    attributes={active() ? TextAttributes.BOLD : undefined}
+                    wrapMode="none"
+                    truncate
+                  >
+                    {file.path}
+                  </text>
+                  <text fg={theme.success}>+{file.additions}</text>
+                  <text fg={theme.danger}>-{file.deletions}</text>
+                </box>
+              );
+            }}
+          </For>
+        </scrollbox>
+      </Show>
+    </box>
+  );
+}
+
+function FileDiff(props: {
+  file?: ChangedFile;
+  selectedLine: number;
+  position: number;
+  total: number;
+  onBack: () => void;
+}) {
+  let diff: ScrollBoxRenderable | undefined;
+  const lines = () => props.file?.patch?.split("\n") ?? [];
+
+  createEffect(() => {
+    const line = props.selectedLine;
+    queueMicrotask(() => diff?.scrollChildIntoView(`diff-line-${line}`));
+  });
+
+  return (
+    <box flexGrow={1} minHeight={0} paddingTop={1}>
+      <box flexShrink={0} gap={1} paddingBottom={1}>
+        <box flexDirection="row" justifyContent="space-between">
+          <box flexDirection="row" gap={1} minWidth={0} flexGrow={1}>
+            <text fg={theme.primaryBright} onMouseUp={props.onBack}>
+              ← files
+            </text>
+            <text
+              fg={theme.text}
+              attributes={TextAttributes.BOLD}
+              wrapMode="none"
+              truncate
+            >
+              {props.file?.path ?? "No file selected"}
+            </text>
+          </box>
+          <text fg={theme.subtle}>
+            {props.position}/{props.total}
+          </text>
+        </box>
+        <Show when={props.file}>
+          {(file: () => ChangedFile) => (
+            <box flexDirection="row" gap={2}>
+              <text fg={changedFileState(file()).tone}>
+                {changedFileState(file()).label}
+              </text>
+              <text fg={theme.success}>+{file().additions}</text>
+              <text fg={theme.danger}>-{file().deletions}</text>
+              <Show when={file().previousPath}>
+                <text fg={theme.subtle}>from {file().previousPath}</text>
+              </Show>
+            </box>
+          )}
+        </Show>
+      </box>
+      <Show
+        when={lines().length > 0}
+        fallback={
+          <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
+            <text fg={theme.muted}>No text diff is available.</text>
+            <text fg={theme.subtle}>
+              The file may be binary or the patch may be too large for GitHub's
+              preview.
+            </text>
+          </box>
+        }
+      >
+        <scrollbox
+          flexGrow={1}
+          ref={(scrollbox) => (diff = scrollbox)}
+          scrollbarOptions={{ visible: false }}
+        >
+          <For each={lines()}>
+            {(line, index) => {
+              const active = () => index() === props.selectedLine;
+              return (
+                <box
+                  id={`diff-line-${index()}`}
+                  flexDirection="row"
+                  backgroundColor={active() ? theme.selected : transparent}
+                >
+                  <text width={6} fg={active() ? theme.primary : theme.subtle}>
+                    {String(index() + 1).padStart(4, " ")}{" "}
+                    {active() ? "›" : " "}
+                  </text>
+                  <text
+                    flexGrow={1}
+                    minWidth={0}
+                    fg={diffLineTone(line)}
+                    wrapMode="none"
+                    truncate
+                  >
+                    {line || " "}
+                  </text>
+                </box>
+              );
+            }}
+          </For>
+        </scrollbox>
+      </Show>
+      <box
+        flexShrink={0}
+        paddingTop={1}
+        flexDirection="row"
+        justifyContent="space-between"
+      >
+        <text fg={theme.subtle}>j/k scroll · n/p file</text>
+        <text fg={theme.muted}>esc file list</text>
+      </box>
+    </box>
+  );
+}
+
+function changedFileState(file: ChangedFile): {
+  marker: string;
+  label: string;
+  tone: string;
+} {
+  switch (file.status) {
+    case "added":
+      return { marker: "A", label: "added", tone: theme.success };
+    case "removed":
+      return { marker: "D", label: "deleted", tone: theme.danger };
+    case "renamed":
+      return { marker: "R", label: "renamed", tone: theme.primaryBright };
+    case "copied":
+      return { marker: "C", label: "copied", tone: theme.primaryBright };
+    case "modified":
+    case "changed":
+      return { marker: "M", label: "modified", tone: theme.warning };
+    case "unchanged":
+      return { marker: "·", label: "unchanged", tone: theme.subtle };
+    default:
+      return { marker: "?", label: "changed", tone: theme.muted };
+  }
+}
+
+function diffLineTone(line: string): string {
+  if (line.startsWith("@@")) return theme.primaryBright;
+  if (line.startsWith("+")) return theme.success;
+  if (line.startsWith("-")) return theme.danger;
+  if (line.startsWith("diff ") || line.startsWith("index "))
+    return theme.subtle;
+  return theme.muted;
 }
 
 function ToastNotice(props: { toast?: ToastState; onDismiss: () => void }) {
@@ -1385,6 +2020,8 @@ function ToastNotice(props: { toast?: ToastState; onDismiss: () => void }) {
 function StatusBar(props: {
   status: WorkspaceStatus;
   view: View;
+  section: Section;
+  fileMode: FileMode;
   dense: boolean;
   narrow: boolean;
 }) {
@@ -1444,9 +2081,28 @@ function StatusBar(props: {
                 </text>
               </Show>
               <Show when={props.view === "detail"}>
-                <text fg={theme.muted}>
-                  <span style={{ fg: theme.primaryBright }}>esc</span> back
-                </text>
+                <Show
+                  when={props.section === "files"}
+                  fallback={
+                    <text fg={theme.muted}>
+                      <span style={{ fg: theme.primaryBright }}>esc</span> back
+                    </text>
+                  }
+                >
+                  <text fg={theme.muted}>
+                    <span style={{ fg: theme.primaryBright }}>↑↓</span>{" "}
+                    {props.fileMode === "diff" ? "scroll" : "file"}
+                  </text>
+                  <text fg={theme.muted}>
+                    <span style={{ fg: theme.primaryBright }}>
+                      {props.fileMode === "diff" ? "n/p" : "enter"}
+                    </span>{" "}
+                    {props.fileMode === "diff" ? "file" : "inspect"}
+                  </text>
+                  <text fg={theme.muted}>
+                    <span style={{ fg: theme.primaryBright }}>esc</span> back
+                  </text>
+                </Show>
               </Show>
               <Show when={props.view === "stack"}>
                 <text fg={theme.muted}>
@@ -1614,7 +2270,12 @@ function CommandPalette(props: {
   );
 }
 
-function HelpDialog(props: { view: View; onClose: () => void }) {
+function HelpDialog(props: {
+  view: View;
+  section: Section;
+  fileMode: FileMode;
+  onClose: () => void;
+}) {
   return (
     <Modal>
       <box paddingLeft={3} paddingRight={3} gap={1}>
@@ -1637,8 +2298,27 @@ function HelpDialog(props: { view: View; onClose: () => void }) {
           <HelpRow keys="enter" label="Open the highlighted pull request" />
         </Show>
         <Show when={props.view === "detail"}>
+          <Show when={props.section === "files"}>
+            <HelpRow
+              keys="↑ ↓  or  j k"
+              label={
+                props.fileMode === "diff"
+                  ? "Move through diff lines"
+                  : "Move through changed files"
+              }
+            />
+            <HelpRow
+              keys={props.fileMode === "diff" ? "n p" : "enter"}
+              label={
+                props.fileMode === "diff"
+                  ? "Open the next or previous file"
+                  : "Inspect the highlighted diff"
+              }
+            />
+          </Show>
           <HelpRow keys="esc  or  b" label="Go back to pull requests" />
           <HelpRow keys="o c f v r" label="Open a detail section" />
+          <HelpRow keys="a x t" label="Approve, request changes, or comment" />
           <HelpRow keys="m" label="Review and confirm a GitHub merge" />
         </Show>
         <Show when={props.view === "stack"}>
@@ -1655,6 +2335,126 @@ function HelpDialog(props: { view: View; onClose: () => void }) {
       </box>
     </Modal>
   );
+}
+
+function ReviewComposer(props: {
+  pullRequest: PullRequest;
+  kind: ReviewKind;
+  body: string;
+  error?: string;
+  onBody: (value: string) => void;
+  onInput: (input: TextareaRenderable) => void;
+  onContinue: () => void;
+  onClose: () => void;
+}) {
+  let input: TextareaRenderable | undefined;
+  const dimensions = useTerminalDimensions();
+  const dense = () => dimensions().height < 28;
+  const copy = () =>
+    ({
+      approve: {
+        title: "Approve pull request",
+        description: "Add an optional summary for the author.",
+        placeholder: "Optional approval summary",
+        tone: theme.success,
+      },
+      "request-changes": {
+        title: "Request changes",
+        description: "Explain what needs to change before approval.",
+        placeholder: "Required: describe the changes needed",
+        tone: theme.danger,
+      },
+      comment: {
+        title: "Leave review comment",
+        description: "Share feedback without approving or blocking.",
+        placeholder: "Required: write your review comment",
+        tone: theme.primaryBright,
+      },
+    })[props.kind];
+
+  return (
+    <Modal>
+      <box
+        paddingLeft={3}
+        paddingRight={3}
+        gap={dense() ? 0 : 1}
+        flexDirection="column"
+      >
+        <box flexDirection="row" justifyContent="space-between">
+          <text fg={copy().tone} attributes={TextAttributes.BOLD}>
+            {copy().title}
+          </text>
+          <text fg={theme.muted} onMouseUp={props.onClose}>
+            esc
+          </text>
+        </box>
+        <text fg={theme.muted} wrapMode="none" truncate>
+          {props.pullRequest.repository}#{props.pullRequest.number} ·{" "}
+          {props.pullRequest.title}
+        </text>
+        <text fg={theme.text}>{copy().description}</text>
+        <box
+          height={dense() ? 5 : 7}
+          border
+          borderStyle="rounded"
+          borderColor={props.error ? theme.danger : theme.border}
+          backgroundColor={theme.element}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <textarea
+            width="100%"
+            height="100%"
+            initialValue={props.body}
+            placeholder={copy().placeholder}
+            placeholderColor={theme.subtle}
+            textColor={theme.text}
+            focusedTextColor={theme.text}
+            backgroundColor={theme.element}
+            focusedBackgroundColor={theme.element}
+            cursorColor={theme.primary}
+            wrapMode="word"
+            keyBindings={[
+              { name: "return", ctrl: true, action: "submit" },
+              { name: "kpenter", ctrl: true, action: "submit" },
+            ]}
+            onContentChange={() => props.onBody(input?.plainText ?? "")}
+            onSubmit={props.onContinue}
+            ref={(renderable) => {
+              input = renderable;
+              props.onInput(renderable);
+            }}
+          />
+        </box>
+        <Show when={props.error}>
+          <text fg={theme.danger}>{props.error}</text>
+        </Show>
+        <box
+          flexDirection="row"
+          justifyContent="flex-end"
+          gap={2}
+          paddingTop={1}
+        >
+          <text fg={theme.muted} onMouseUp={props.onClose}>
+            esc cancel
+          </text>
+          <text fg={theme.primaryBright} onMouseUp={props.onContinue}>
+            ctrl+enter continue
+          </text>
+        </box>
+      </box>
+    </Modal>
+  );
+}
+
+function formatCommandPreview(arguments_: string[]): string {
+  return arguments_
+    .map((argument) =>
+      /^[A-Za-z0-9_./:#@+-]+$/.test(argument)
+        ? argument
+        : JSON.stringify(argument),
+    )
+    .join(" ");
 }
 
 function ActionDialog(props: {
@@ -1696,7 +2496,10 @@ function ActionDialog(props: {
           <text fg={theme.warning} attributes={TextAttributes.BOLD}>
             WRITE
           </text>
-          <text fg={theme.muted}>changes GitHub · irreversible</text>
+          <text fg={theme.muted}>
+            changes GitHub ·{" "}
+            {props.action.reversible ? "reversible" : "irreversible"}
+          </text>
         </box>
         <text fg={theme.muted}>{props.action.explanation}</text>
         <text fg={theme.text}>Target · {props.action.target}</text>
@@ -1721,10 +2524,10 @@ function ActionDialog(props: {
           </box>
         </Show>
         <box flexDirection="column">
-          <text fg={theme.muted}>Exact command</text>
+          <text fg={theme.muted}>Exact command arguments</text>
           <box backgroundColor={theme.element} paddingLeft={1} paddingRight={1}>
-            <text fg={theme.cyan}>
-              {props.action.equivalentCommand.join(" ")}
+            <text fg={theme.cyan} wrapMode="word">
+              {formatCommandPreview(props.action.equivalentCommand)}
             </text>
           </box>
         </box>
@@ -1761,7 +2564,7 @@ function ActionDialog(props: {
                 <b>n</b> cancel
               </text>
               <text fg={theme.primary} onMouseUp={props.onConfirm}>
-                <b>y</b> merge now
+                <b>y</b> confirm write
               </text>
             </box>
           }

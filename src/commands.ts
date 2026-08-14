@@ -7,6 +7,9 @@ export type CommandID =
   | "files"
   | "checks"
   | "review"
+  | "approve"
+  | "request-changes"
+  | "comment"
   | "stack"
   | "merge"
   | "refresh"
@@ -84,6 +87,30 @@ export const commands: Command[] = [
     category: "Pull request",
     intent: "write",
     shortcut: "m",
+  },
+  {
+    id: "approve",
+    title: "Approve pull request",
+    description: "Write an optional summary, review effects, and approve",
+    category: "Pull request",
+    intent: "write",
+    shortcut: "a",
+  },
+  {
+    id: "request-changes",
+    title: "Request changes",
+    description: "Explain what must change before approval",
+    category: "Pull request",
+    intent: "write",
+    shortcut: "x",
+  },
+  {
+    id: "comment",
+    title: "Leave review comment",
+    description: "Submit feedback without approving or blocking",
+    category: "Pull request",
+    intent: "write",
+    shortcut: "t",
   },
   {
     id: "refresh",
