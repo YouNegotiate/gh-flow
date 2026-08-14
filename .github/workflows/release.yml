@@ -75,7 +75,7 @@ jobs:
           merge-multiple: true
       - name: Validate assets and generate checksums
         run: bun run script/release-assets.ts dist "$GITHUB_REF_NAME"
-      - uses: actions/attest-build-provenance@v3
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
       - name: Publish GitHub release
