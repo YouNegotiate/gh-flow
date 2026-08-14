@@ -96,7 +96,8 @@ gh flow doctor
 
 ## Current controls
 
-- `Ctrl+P` or `/`: open the command palette
+- `Ctrl+K`, `Ctrl+P`, or `/`: open the command palette
+- `Ctrl+L`: force a complete terminal redraw
 - `?`: contextual help
 - `j` / `k`: move between pull requests
 - `PageUp` / `PageDown`: move one visible page
@@ -110,6 +111,11 @@ gh flow doctor
 - `a`, `x`, `t`: approve, request changes, or leave a review comment
 - `m`: review the target and confirm a GitHub merge
 - `q`: quit
+
+On macOS, `Cmd+K` is usually owned by the terminal application and clears its
+screen before terminal programs can receive the shortcut. `gh-flow`
+automatically restores externally cleared screens; use `Ctrl+K` for the command
+palette so the shortcut reaches the TUI directly.
 
 ## Development
 

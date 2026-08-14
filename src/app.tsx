@@ -44,7 +44,9 @@ import {
   loadPullRequestFiles,
   loadWorkspace,
 } from "./github";
+import { revealScrollIndex, scrollViewport } from "./scroll";
 import { describeStackContext } from "./stack";
+import { installTerminalRepaintRecovery, requestFullRepaint } from "./terminal";
 import { theme, transparent } from "./theme";
 import {
   initialWorkspaceState,
@@ -89,6 +91,7 @@ type Store = {
   fileStates: Record<string, FileLoadState>;
   fileSelected: number;
   fileMode: FileMode;
+  fileScrollRevision: number;
   diffLine: number;
   reviewKind?: ReviewKind;
   reviewBody: string;
@@ -101,6 +104,14 @@ const sectionLabels: Record<Section, string> = {
   files: "Changed files",
   checks: "Checks",
   review: "Review",
+};
+
+const verticalScrollbarOptions = {
+  showArrows: false,
+  trackOptions: {
+    backgroundColor: theme.background,
+    foregroundColor: theme.subtle,
+  },
 };
 
 export async function runTUI(config: Config): Promise<void> {
@@ -135,13 +146,16 @@ function App(props: { config: Config }) {
     fileStates: {},
     fileSelected: 0,
     fileMode: "list",
+    fileScrollRevision: 0,
     diffLine: 0,
     reviewBody: "",
   });
   const [query, setQuery] = createSignal("");
   let paletteInput: InputRenderable | undefined;
   let reviewInput: TextareaRenderable | undefined;
+  let detailScroll: ScrollBoxRenderable | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopTerminalRepaintRecovery: (() => void) | undefined;
 
   const selected = createMemo(
     () => store.workspace?.pullRequests[store.selected],
@@ -257,11 +271,13 @@ function App(props: { config: Config }) {
   }
 
   onMount(() => {
+    stopTerminalRepaintRecovery = installTerminalRepaintRecovery(renderer);
     void refresh();
   });
 
   onCleanup(() => {
     if (toastTimer) clearTimeout(toastTimer);
+    stopTerminalRepaintRecovery?.();
   });
 
   function openOverlay(overlay: Overlay) {
@@ -379,7 +395,16 @@ function App(props: { config: Config }) {
       setStore("backView", store.view === "stack" ? "stack" : "inbox");
     setStore("view", "detail");
     setStore("section", section);
-    if (section === "files") void ensureFiles();
+    setTimeout(() => detailScroll?.scrollTo(0), 0);
+    if (section === "files") {
+      setStore("fileScrollRevision", (revision) => revision + 1);
+      void ensureFiles();
+    }
+  }
+
+  function showFileList() {
+    setStore("fileMode", "list");
+    setStore("fileScrollRevision", (revision) => revision + 1);
   }
 
   async function ensureFiles(options: { force?: boolean } = {}) {
@@ -560,6 +585,19 @@ function App(props: { config: Config }) {
     if (key.eventType === "release") return;
     if (key.ctrl && key.name === "c") return renderer.destroy();
 
+    if (key.ctrl && key.name === "l") {
+      key.preventDefault();
+      void requestFullRepaint(renderer);
+      return;
+    }
+
+    if ((key.meta || key.super) && key.name === "k") {
+      key.preventDefault();
+      void requestFullRepaint(renderer);
+      if (store.overlay === "none") openOverlay("palette");
+      return;
+    }
+
     if (store.overlay === "palette") {
       if (key.name === "escape") {
         key.preventDefault();
@@ -618,7 +656,8 @@ function App(props: { config: Config }) {
       return;
     }
 
-    if (key.ctrl && key.name === "p") return openOverlay("palette");
+    if (key.ctrl && ["k", "p"].includes(key.name))
+      return openOverlay("palette");
     if (key.ctrl && key.name === "r") return void refresh();
     if (key.name === "/") return openOverlay("palette");
     if (key.name === "?") return openOverlay("help");
@@ -682,7 +721,7 @@ function App(props: { config: Config }) {
         if (key.name === "n") return moveFile(1);
         if (key.name === "p") return moveFile(-1);
         if (["escape", "backspace", "b", "left"].includes(key.name)) {
-          setStore("fileMode", "list");
+          showFileList();
           return;
         }
       } else {
@@ -698,6 +737,15 @@ function App(props: { config: Config }) {
           );
         if (["return", "right"].includes(key.name)) return openSelectedFile();
       }
+    }
+
+    if (
+      store.view === "detail" &&
+      store.section !== "files" &&
+      scrollViewport(detailScroll, key.name)
+    ) {
+      key.preventDefault();
+      return;
     }
 
     if (key.name === "a") return openReviewComposer("approve");
@@ -736,10 +784,14 @@ function App(props: { config: Config }) {
           setStore("view", store.view === "detail" ? store.backView : "inbox")
         }
       />
-      <box flexGrow={1} minHeight={0} alignItems="center">
+      <box
+        height={Math.max(1, dimensions().height - 5)}
+        minHeight={0}
+        alignItems="center"
+      >
         <box
           width={Math.min(92, Math.max(20, dimensions().width - 4))}
-          flexGrow={1}
+          height="100%"
           minHeight={0}
         >
           <Switch>
@@ -797,13 +849,15 @@ function App(props: { config: Config }) {
                     files={selectedFiles()}
                     fileSelected={store.fileSelected}
                     fileMode={store.fileMode}
+                    fileScrollRevision={store.fileScrollRevision}
                     diffLine={store.diffLine}
                     dense={dense()}
                     narrow={narrow()}
+                    onScrollBox={(scrollbox) => (detailScroll = scrollbox)}
                     onSection={showSection}
                     onFileSelect={(index) => setStore("fileSelected", index)}
                     onFileOpen={() => openSelectedFile()}
-                    onFilesBack={() => setStore("fileMode", "list")}
+                    onFilesBack={showFileList}
                     onFilesRetry={() => void ensureFiles({ force: true })}
                     onReview={openReviewComposer}
                     onMerge={() =>
@@ -1084,13 +1138,16 @@ function Inbox(props: {
       : undefined;
 
   createEffect(() => {
-    const number = props.workspace.pullRequests[props.selected]?.number;
-    if (number === undefined) return;
-    queueMicrotask(() => list?.scrollChildIntoView(`inbox-pr-${number}`));
+    revealScrollIndex(() => list, props.selected, props.dense ? 2 : 5);
   });
 
   return (
-    <box flexGrow={1} minHeight={0} paddingTop={props.dense ? 0 : 1}>
+    <box
+      flexGrow={1}
+      flexShrink={1}
+      minHeight={0}
+      paddingTop={props.dense ? 0 : 1}
+    >
       <box flexShrink={0} paddingLeft={1} paddingBottom={props.dense ? 1 : 2}>
         <text fg={theme.text} attributes={TextAttributes.BOLD}>
           What needs your attention?
@@ -1106,8 +1163,10 @@ function Inbox(props: {
       </Show>
       <scrollbox
         flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
         ref={(scrollbox) => (list = scrollbox)}
-        scrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={verticalScrollbarOptions}
       >
         <For each={props.workspace.pullRequests}>
           {(pullRequest, index) => {
@@ -1209,14 +1268,14 @@ function StackTimeline(props: {
 
   createEffect(() => {
     const selected = props.selected;
-    queueMicrotask(() =>
-      timeline?.scrollChildIntoView(`stack-branch-${selected}`),
-    );
+    const itemHeight = (props.narrow ? 1 : 2) + (props.dense ? 0 : 2) + 1;
+    revealScrollIndex(() => timeline, selected, itemHeight);
   });
 
   return (
     <box
       flexGrow={1}
+      flexShrink={1}
       minHeight={0}
       paddingLeft={1}
       paddingRight={1}
@@ -1238,8 +1297,10 @@ function StackTimeline(props: {
 
       <scrollbox
         flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
         ref={(scrollbox) => (timeline = scrollbox)}
-        scrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={verticalScrollbarOptions}
       >
         <For each={branches()}>
           {(branch, index) => {
@@ -1338,9 +1399,11 @@ function PullRequestDetail(props: {
   files?: FileLoadState;
   fileSelected: number;
   fileMode: FileMode;
+  fileScrollRevision: number;
   diffLine: number;
   dense: boolean;
   narrow: boolean;
+  onScrollBox: (scrollbox: ScrollBoxRenderable) => void;
   onSection: (section: Section) => void;
   onFileSelect: (index: number) => void;
   onFileOpen: () => void;
@@ -1368,6 +1431,7 @@ function PullRequestDetail(props: {
             files={props.files}
             fileSelected={props.fileSelected}
             fileMode={props.fileMode}
+            fileScrollRevision={props.fileScrollRevision}
             diffLine={props.diffLine}
             dense={props.dense}
             onFileSelect={props.onFileSelect}
@@ -1381,6 +1445,7 @@ function PullRequestDetail(props: {
         return (
           <box
             flexGrow={1}
+            flexShrink={1}
             minHeight={0}
             paddingLeft={1}
             paddingRight={1}
@@ -1467,8 +1532,11 @@ function PullRequestDetail(props: {
               fallback={
                 <scrollbox
                   flexGrow={1}
+                  flexShrink={1}
+                  minHeight={0}
                   paddingTop={1}
-                  scrollbarOptions={{ visible: false }}
+                  ref={props.onScrollBox}
+                  verticalScrollbarOptions={verticalScrollbarOptions}
                 >
                   {detail()}
                 </scrollbox>
@@ -1489,6 +1557,7 @@ function DetailSection(props: {
   files?: FileLoadState;
   fileSelected: number;
   fileMode: FileMode;
+  fileScrollRevision: number;
   diffLine: number;
   dense: boolean;
   onFileSelect: (index: number) => void;
@@ -1557,6 +1626,7 @@ function DetailSection(props: {
           state={props.files}
           selected={props.fileSelected}
           mode={props.fileMode}
+          scrollRevision={props.fileScrollRevision}
           diffLine={props.diffLine}
           dense={props.dense}
           onSelect={props.onFileSelect}
@@ -1673,6 +1743,7 @@ function ChangedFilesView(props: {
   state?: FileLoadState;
   selected: number;
   mode: FileMode;
+  scrollRevision: number;
   diffLine: number;
   dense: boolean;
   onSelect: (index: number) => void;
@@ -1720,6 +1791,7 @@ function ChangedFilesView(props: {
         <ChangedFileList
           files={files()}
           selected={props.selected}
+          scrollRevision={props.scrollRevision}
           dense={props.dense}
           onSelect={props.onSelect}
           onOpen={props.onOpen}
@@ -1732,6 +1804,7 @@ function ChangedFilesView(props: {
 function ChangedFileList(props: {
   files: ChangedFile[];
   selected: number;
+  scrollRevision: number;
   dense: boolean;
   onSelect: (index: number) => void;
   onOpen: () => void;
@@ -1740,11 +1813,12 @@ function ChangedFileList(props: {
 
   createEffect(() => {
     const index = props.selected;
-    queueMicrotask(() => list?.scrollChildIntoView(`changed-file-${index}`));
+    void props.scrollRevision;
+    revealScrollIndex(() => list, index, props.dense ? 1 : 3);
   });
 
   return (
-    <box flexGrow={1} minHeight={0} paddingTop={1}>
+    <box flexGrow={1} flexShrink={1} minHeight={0} paddingTop={1}>
       <box
         flexShrink={0}
         flexDirection="row"
@@ -1766,8 +1840,10 @@ function ChangedFileList(props: {
       >
         <scrollbox
           flexGrow={1}
+          flexShrink={1}
+          minHeight={0}
           ref={(scrollbox) => (list = scrollbox)}
-          scrollbarOptions={{ visible: false }}
+          verticalScrollbarOptions={verticalScrollbarOptions}
         >
           <For each={props.files}>
             {(file, index) => {
@@ -1833,11 +1909,12 @@ function FileDiff(props: {
 
   createEffect(() => {
     const line = props.selectedLine;
-    queueMicrotask(() => diff?.scrollChildIntoView(`diff-line-${line}`));
+    void props.file?.path;
+    revealScrollIndex(() => diff, line, 1);
   });
 
   return (
-    <box flexGrow={1} minHeight={0} paddingTop={1}>
+    <box flexGrow={1} flexShrink={1} minHeight={0} paddingTop={1}>
       <box flexShrink={0} gap={1} paddingBottom={1}>
         <box flexDirection="row" justifyContent="space-between">
           <box flexDirection="row" gap={1} minWidth={0} flexGrow={1}>
@@ -1886,8 +1963,10 @@ function FileDiff(props: {
       >
         <scrollbox
           flexGrow={1}
+          flexShrink={1}
+          minHeight={0}
           ref={(scrollbox) => (diff = scrollbox)}
-          scrollbarOptions={{ visible: false }}
+          verticalScrollbarOptions={verticalScrollbarOptions}
         >
           <For each={lines()}>
             {(line, index) => {
@@ -2329,8 +2408,9 @@ function HelpDialog(props: {
           <HelpRow keys="esc  or  b" label="Go back to pull requests" />
         </Show>
         <HelpRow keys="s" label="Open the current stacked pull requests" />
-        <HelpRow keys="/  or  ctrl+p" label="Search every action" />
+        <HelpRow keys="/  ctrl+k  ctrl+p" label="Search every action" />
         <HelpRow keys="ctrl+r" label="Refresh from GitHub" />
+        <HelpRow keys="ctrl+l" label="Redraw the terminal screen" />
         <HelpRow keys="q" label="Quit" />
       </box>
     </Modal>

@@ -66,8 +66,9 @@ Usage:
   gh flow version
 
 Keys:
-  ctrl+p or /  actions       j/k or ↑/↓  move
+  ctrl+k/p or / actions      j/k or ↑/↓  move
   pgup/pgdn    page          o/v/f/c/r   sections
+  ctrl+l        redraw       home/end    boundaries
   a/x/t        review        m           merge
   ?            help          q           quit
 `;
