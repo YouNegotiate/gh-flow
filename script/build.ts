@@ -8,6 +8,7 @@ const output = process.argv[2] ?? "dist/gh-flow";
 const outputDirectory = path.dirname(output);
 const outputName = path.basename(output);
 const version = normalizeVersion(Bun.env.GH_FLOW_VERSION ?? developmentVersion);
+const releaseBuild = Bun.env.GH_FLOW_RELEASE === "1";
 const result = await Bun.build({
   entrypoints: [path.resolve(import.meta.dir, "../src/index.tsx")],
   outdir: outputDirectory,
@@ -21,7 +22,7 @@ const result = await Bun.build({
     autoloadDotenv: false,
   },
   minify: true,
-  sourcemap: "linked",
+  sourcemap: releaseBuild ? "none" : "linked",
 });
 
 if (!result.success) {

@@ -19,11 +19,12 @@ GitHub CLI treats a repository named `gh-flow` as the `gh flow` command. For rem
 - Discovery topic: `gh-extension`
 - Version tags: semantic versions such as `v0.1.0`
 - Supported assets:
-  - Linux amd64
-  - Linux arm64
-  - macOS amd64
-  - macOS arm64
-  - Windows amd64
+  - `gh-flow_vX.Y.Z_linux-amd64`
+  - `gh-flow_vX.Y.Z_linux-arm64`
+  - `gh-flow_vX.Y.Z_darwin-amd64`
+  - `gh-flow_vX.Y.Z_darwin-arm64`
+  - `gh-flow_vX.Y.Z_windows-amd64.exe`
+- Integrity assets: `checksums.txt` and GitHub build-provenance attestations
 - Runtime dependency: GitHub CLI only; release binaries embed Bun and OpenTUI
 - Update path: `gh extension upgrade flow`
 - Removal path: `gh extension remove flow`
@@ -34,7 +35,9 @@ GitHub CLI treats a repository named `gh-flow` as the `gh flow` command. For rem
 
 - Inject the tag version into the compiled executable.
 - Keep asset names compatible with GitHub CLI's OS and architecture matching.
-- Generate checksums and build-provenance attestations.
+- Reject missing, empty, duplicate, or unexpected release assets before publishing.
+- Generate SHA-256 checksums and build-provenance attestations.
+- Keep release binaries free of source-map sidecars.
 - Keep CI green on every supported operating system.
 - Ensure startup failures contain no tokens, repository secrets, or raw environment data.
 
