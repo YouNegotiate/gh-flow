@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mergePlan } from "../src/actions";
+import { mergePlan, reviewPlan } from "../src/actions";
 import type { PullRequest } from "../src/domain";
 import { executeActionPlan } from "../src/github";
 
@@ -46,5 +46,31 @@ describe("executeActionPlan", () => {
         exitCode: 1,
       })),
     ).rejects.toThrow("merge denied by GitHub");
+  });
+
+  test("passes a multiline review body as one process argument", async () => {
+    const calls: string[][] = [];
+    await executeActionPlan(
+      reviewPlan(
+        pullRequest,
+        "request-changes",
+        "Please fix this.\nThen retry.",
+      ),
+      async (args) => {
+        calls.push(args);
+        return { stdout: "reviewed\n", stderr: "", exitCode: 0 };
+      },
+    );
+
+    expect(calls[0]).toEqual([
+      "pr",
+      "review",
+      "184",
+      "--repo",
+      "YouNegotiate/gh-flow",
+      "--request-changes",
+      "--body",
+      "Please fix this.\nThen retry.",
+    ]);
   });
 });

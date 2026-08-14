@@ -16,6 +16,8 @@
 
 GitHub access reuses the user's authenticated `gh` installation. Every subprocess receives an explicit argument array through `Bun.spawn`; user values are never interpolated into a shell command. This preserves mature GitHub CLI behavior without introducing shell injection risk or a second token store.
 
+Changed files are loaded lazily through the paginated GitHub pull-request files API. Each page is normalized as independent JSON lines so a large pull request does not require a shell pipeline or a fragile concatenated JSON document. Patch text stays in an in-memory per-PR cache and is cleared when the workspace refreshes.
+
 Stack support is capability-based. A missing extension, a branch outside a stack, an unavailable private preview, an older JSON contract, and malformed output are distinct non-fatal states. Stack metadata is only attached when the active checkout matches the requested repository, because `gh-stack` stores its local graph under `.git`.
 
 ## Event model
@@ -45,8 +47,13 @@ Action outcomes are appended to `${XDG_STATE_HOME:-~/.local/state}/gh-flow/actio
 - Checks, files, conversation, and review details appear only when requested.
 - Wider terminals add helpful repository context, not permanent side panels.
 - Under 30 rows, dense spacing preserves useful content at the standard 80×24 terminal size.
+- Changed-file lists and patches keep selection in view as keyboard focus moves.
 
 The design does not require a Nerd Font and does not communicate state with color alone.
+
+## Focused reviews
+
+Approvals, requested changes, general review comments, and merges share one action-plan contract. Review messages are passed to `gh pr review` as one process argument, including multiline text. They are displayed during confirmation but never written to the local audit log. Request-changes and comment reviews require a non-empty message; approval summaries are optional.
 
 ## Distribution
 

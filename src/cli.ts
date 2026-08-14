@@ -68,5 +68,6 @@ Usage:
 Keys:
   ctrl+p or /  actions       j/k or ↑/↓  move
   pgup/pgdn    page          o/v/f/c/r   sections
+  a/x/t        review        m           merge
   ?            help          q           quit
 `;
