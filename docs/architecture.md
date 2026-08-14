@@ -9,10 +9,13 @@
 - `src/actions.ts`: action plans, risk, reversibility, confirmations, and expected effects.
 - `src/domain.ts`: transport-independent GitHub domain models and runtime validation.
 - `src/github.ts`: safe `gh` subprocess integration, normalization, and diagnostics.
+- `src/stack.ts`: optional `gh stack view --json` adapter, tolerant parsing, and capability states.
 - `src/cli.ts`: the extension command surface and argument validation.
 - `script/build.ts`: Bun standalone-binary compilation with the OpenTUI Solid transform.
 
 GitHub access reuses the user's authenticated `gh` installation. Every subprocess receives an explicit argument array through `Bun.spawn`; user values are never interpolated into a shell command. This preserves mature GitHub CLI behavior without introducing shell injection risk or a second token store.
+
+Stack support is capability-based. A missing extension, a branch outside a stack, an unavailable private preview, an older JSON contract, and malformed output are distinct non-fatal states. Stack metadata is only attached when the active checkout matches the requested repository, because `gh-stack` stores its local graph under `.git`.
 
 ## Event model
 
@@ -35,6 +38,7 @@ Every GitHub mutation follows the same lifecycle:
 
 - The default view is one attention queue with plain-language states.
 - Opening an item replaces the queue with one focused pull-request view.
+- A one-line stack hint appears only when a current stack exists; its dedicated timeline replaces the queue when opened.
 - Checks, files, conversation, and review details appear only when requested.
 - Wider terminals add helpful repository context, not permanent side panels.
 - Under 30 rows, dense spacing preserves useful content at the standard 80×24 terminal size.

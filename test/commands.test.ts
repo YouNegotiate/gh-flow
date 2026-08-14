@@ -9,5 +9,6 @@ describe("filterCommands", () => {
   test("finds an action by its intent", () => {
     expect(filterCommands("merge")[0]?.id).toBe("merge");
     expect(filterCommands("status runs")[0]?.id).toBe("checks");
+    expect(filterCommands("branch order")[0]?.id).toBe("stack");
   });
 });

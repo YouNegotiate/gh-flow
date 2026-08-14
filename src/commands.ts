@@ -7,6 +7,7 @@ export type CommandID =
   | "files"
   | "checks"
   | "review"
+  | "stack"
   | "merge"
   | "refresh"
   | "help"
@@ -22,6 +23,13 @@ export type Command = {
 };
 
 export const commands: Command[] = [
+  {
+    id: "stack",
+    title: "Open stacked pull requests",
+    description: "See branch order, pull requests, and rebase state",
+    category: "Navigate",
+    shortcut: "s",
+  },
   {
     id: "overview",
     title: "Open overview",

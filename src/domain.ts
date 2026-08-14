@@ -27,10 +27,49 @@ export const pullRequestSchema = z.object({
 export type Check = z.infer<typeof checkSchema>;
 export type PullRequest = z.infer<typeof pullRequestSchema>;
 
+export type StackPullRequestState = "OPEN" | "MERGED" | "QUEUED" | "UNKNOWN";
+
+export type StackPullRequest = {
+  number: number;
+  url?: string;
+  state: StackPullRequestState;
+};
+
+export type StackBranch = {
+  name: string;
+  head?: string;
+  base?: string;
+  isCurrent: boolean;
+  isMerged: boolean;
+  isQueued: boolean;
+  needsRebase: boolean;
+  pullRequest?: StackPullRequest;
+};
+
+export type StackData = {
+  trunk: string;
+  currentBranch: string;
+  branches: StackBranch[];
+};
+
+export type StackContext =
+  | { status: "ready"; data: StackData }
+  | {
+      status:
+        | "extension-missing"
+        | "local-unavailable"
+        | "not-in-stack"
+        | "preview-unavailable"
+        | "unsupported"
+        | "error";
+      message?: string;
+    };
+
 export type WorkspaceData = {
   repository: string;
   pullRequests: PullRequest[];
   source: "github" | "demo";
+  stack?: StackContext;
   notice?: string;
 };
 

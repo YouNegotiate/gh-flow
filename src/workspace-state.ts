@@ -3,7 +3,7 @@ import { demoWorkspace } from "./demo";
 import type { WorkspaceData } from "./domain";
 
 export type WorkspaceStatus = "loading" | "ready" | "empty" | "error";
-export type LoadPhase = "repository" | "pullRequests";
+export type LoadPhase = "repository" | "pullRequests" | "stack";
 
 export type InitialWorkspaceState = {
   workspace?: WorkspaceData;

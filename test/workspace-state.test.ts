@@ -24,6 +24,7 @@ describe("initialWorkspaceState", () => {
 
     expect(state.status).toBe("ready");
     expect(state.workspace?.source).toBe("demo");
+    expect(state.workspace?.stack?.status).toBe("ready");
     expect(state.toast).toContain("Safe demo");
   });
 });

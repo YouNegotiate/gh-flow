@@ -42,7 +42,17 @@ gh flow --repo YouNegotiate/younegotiate-backend
 gh flow pr 42 --repo OWNER/REPO
 ```
 
-All GitHub reads run through your existing `gh` authentication. If live context is unavailable, the TUI explains the failure and opens a safe demo workspace.
+All GitHub reads run through your existing `gh` authentication. If live context is unavailable, the TUI explains the failure and offers an explicit safe demo workspace.
+
+## Stacked pull requests
+
+`gh-flow` can read the current local stack through GitHub's optional [`gh-stack`](https://github.com/github/gh-stack) extension:
+
+```bash
+gh extension install github/gh-stack
+```
+
+Then open `gh flow` from a repository checkout and press `s`. The focused timeline explains which PR builds on which, highlights the current branch, and shows merged, queued, rebase, and local-only states. GitHub Stacked PRs is currently a private preview; repositories without access continue to use every non-stack feature normally.
 
 Run the startup diagnostics without opening the TUI:
 
@@ -56,6 +66,7 @@ gh flow doctor
 - `?`: contextual help
 - `j` / `k`: move between pull requests
 - `Enter`: open the highlighted pull request
+- `s`: open the current stacked pull requests
 - `Esc` or `b`: return to the attention queue
 - `o`, `v`, `f`, `c`, `r`: jump to a section
 - `m`: preview the merge confirmation

@@ -99,5 +99,46 @@ export function demoWorkspace(
     },
   ];
 
-  return { repository, pullRequests, source: "demo" };
+  return {
+    repository,
+    pullRequests,
+    source: "demo",
+    stack: {
+      status: "ready",
+      data: {
+        trunk: "main",
+        currentBranch: "feature/clearer-settlement-offers",
+        branches: [
+          {
+            name: "feature/notice-activity",
+            head: "7c214aa",
+            base: "28fa930",
+            isCurrent: false,
+            isMerged: false,
+            isQueued: false,
+            needsRebase: false,
+            pullRequest: {
+              number: 182,
+              state: "OPEN",
+              url: `https://github.com/${repository}/pull/182`,
+            },
+          },
+          {
+            name: "feature/clearer-settlement-offers",
+            head: "c892f17",
+            base: "7c214aa",
+            isCurrent: true,
+            isMerged: false,
+            isQueued: false,
+            needsRebase: true,
+            pullRequest: {
+              number: selectedNumber ?? 184,
+              state: "OPEN",
+              url: `https://github.com/${repository}/pull/${selectedNumber ?? 184}`,
+            },
+          },
+        ],
+      },
+    },
+  };
 }

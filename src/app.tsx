@@ -31,9 +31,12 @@ import type {
   Check,
   PullRequest,
   Section,
+  StackBranch,
+  StackData,
   WorkspaceData,
 } from "./domain";
 import { loadWorkspace } from "./github";
+import { describeStackContext } from "./stack";
 import { theme, transparent } from "./theme";
 import {
   initialWorkspaceState,
@@ -42,12 +45,14 @@ import {
 } from "./workspace-state";
 
 type Overlay = "none" | "palette" | "help" | "confirm";
-type View = "inbox" | "detail";
+type View = "inbox" | "detail" | "stack";
 
 type Store = {
   workspace?: WorkspaceData;
   selected: number;
+  stackSelected: number;
   view: View;
+  backView: "inbox" | "stack";
   section: Section;
   overlay: Overlay;
   status: WorkspaceStatus;
@@ -88,7 +93,9 @@ function App(props: { config: Config }) {
   const [store, setStore] = createStore<Store>({
     ...initial,
     selected: 0,
+    stackSelected: 0,
     view: props.config.pullRequest ? "detail" : "inbox",
+    backView: "inbox",
     section: "overview",
     overlay: "none",
     refreshing: false,
@@ -100,6 +107,10 @@ function App(props: { config: Config }) {
   const selected = createMemo(
     () => store.workspace?.pullRequests[store.selected],
   );
+  const stack = createMemo(() => {
+    const context = store.workspace?.stack;
+    return context?.status === "ready" ? context.data : undefined;
+  });
   const filtered = createMemo(() =>
     filterCommands(query()).slice(0, dimensions().height < 30 ? 5 : 8),
   );
@@ -134,13 +145,17 @@ function App(props: { config: Config }) {
             "toast",
             progress.phase === "repository"
               ? "Finding your GitHub workspace…"
-              : "Loading pull requests…",
+              : progress.phase === "pullRequests"
+                ? "Loading pull requests…"
+                : "Checking stacked pull requests…",
           );
         },
       );
       setStore("workspace", workspace);
       setStore("repository", workspace.repository);
       setStore("selected", 0);
+      if (store.view === "stack" && workspace.stack?.status !== "ready")
+        setStore("view", "inbox");
       setStore(
         "status",
         workspace.pullRequests.length === 0 ? "empty" : "ready",
@@ -160,7 +175,7 @@ function App(props: { config: Config }) {
       } else {
         setStore("status", "error");
         setStore("error", message);
-        setStore("toast", "Couldn’t load GitHub");
+        setStore("toast", "Couldn't load GitHub");
       }
     } finally {
       setStore("refreshing", false);
@@ -177,6 +192,7 @@ function App(props: { config: Config }) {
     setStore("status", "ready");
     setStore("error", undefined);
     setStore("selected", 0);
+    setStore("stackSelected", 0);
     setStore("view", props.config.pullRequest ? "detail" : "inbox");
     setStore("toast", "Safe demo — nothing can change on GitHub");
   }
@@ -206,11 +222,71 @@ function App(props: { config: Config }) {
     setStore("selected", (store.selected + direction + count) % count);
   }
 
-  function openPullRequest(index = store.selected) {
+  function openPullRequest(
+    index = store.selected,
+    backView: "inbox" | "stack" = "inbox",
+  ) {
     if (!store.workspace?.pullRequests[index]) return;
     setStore("selected", index);
     setStore("section", "overview");
+    setStore("backView", backView);
     setStore("view", "detail");
+  }
+
+  function openPullRequestByNumber(number: number) {
+    const index =
+      store.workspace?.pullRequests.findIndex(
+        (pullRequest) => pullRequest.number === number,
+      ) ?? -1;
+    if (index < 0) {
+      setStore("toast", `PR #${number} is not open in the attention queue`);
+      return;
+    }
+    openPullRequest(index, "stack");
+  }
+
+  function openStack() {
+    const data = stack();
+    if (!data) {
+      const context = store.workspace?.stack;
+      setStore(
+        "toast",
+        context
+          ? describeStackContext(context)
+          : "Stacked pull requests are unavailable in this workspace",
+      );
+      return false;
+    }
+
+    const branches = [...data.branches].reverse();
+    const current = branches.findIndex((branch) => branch.isCurrent);
+    setStore("stackSelected", current >= 0 ? current : 0);
+    setStore("view", "stack");
+    setStore(
+      "toast",
+      `${data.branches.length} branch${data.branches.length === 1 ? "" : "es"} stacked on ${data.trunk}`,
+    );
+    return true;
+  }
+
+  function moveStack(direction: number) {
+    const count = stack()?.branches.length ?? 0;
+    if (!count) return;
+    setStore(
+      "stackSelected",
+      (store.stackSelected + direction + count) % count,
+    );
+  }
+
+  function openSelectedStackPullRequest() {
+    const branch = [...(stack()?.branches ?? [])].reverse()[
+      store.stackSelected
+    ];
+    if (!branch?.pullRequest) {
+      setStore("toast", `${branch?.name ?? "This branch"} has no pull request`);
+      return;
+    }
+    openPullRequestByNumber(branch.pullRequest.number);
   }
 
   function showSection(section: Section) {
@@ -218,6 +294,8 @@ function App(props: { config: Config }) {
       setStore("toast", "No pull request selected");
       return;
     }
+    if (store.view !== "detail")
+      setStore("backView", store.view === "stack" ? "stack" : "inbox");
     setStore("view", "detail");
     setStore("section", section);
   }
@@ -229,6 +307,11 @@ function App(props: { config: Config }) {
       return;
     }
     switch (command.id) {
+      case "stack":
+        paletteInput?.blur();
+        if (openStack()) closeOverlay();
+        else closeOverlay(store.toast);
+        return;
       case "merge": {
         const pullRequest = selected();
         if (!pullRequest) return;
@@ -301,6 +384,7 @@ function App(props: { config: Config }) {
     if (store.status === "empty") {
       if (key.name === "r" || (key.ctrl && key.name === "r"))
         return void refresh();
+      if (key.name === "s") return void openStack();
       if (key.name === "?") return openOverlay("help");
       return;
     }
@@ -309,6 +393,7 @@ function App(props: { config: Config }) {
     if (key.ctrl && key.name === "r") return void refresh();
     if (key.name === "/") return openOverlay("palette");
     if (key.name === "?") return openOverlay("help");
+    if (key.name === "s") return void openStack();
 
     if (store.view === "inbox") {
       if (["j", "down"].includes(key.name)) return movePullRequest(1);
@@ -317,8 +402,19 @@ function App(props: { config: Config }) {
       return;
     }
 
+    if (store.view === "stack") {
+      if (["j", "down"].includes(key.name)) return moveStack(1);
+      if (["k", "up"].includes(key.name)) return moveStack(-1);
+      if (["return", "o", "right"].includes(key.name))
+        return openSelectedStackPullRequest();
+      if (["escape", "backspace", "b", "left"].includes(key.name)) {
+        setStore("view", "inbox");
+      }
+      return;
+    }
+
     if (["escape", "backspace", "b", "left"].includes(key.name)) {
-      setStore("view", "inbox");
+      setStore("view", store.backView);
       return;
     }
     const sectionKeys: Partial<Record<string, Section>> = {
@@ -346,7 +442,9 @@ function App(props: { config: Config }) {
         isDemo={store.workspace?.source === "demo"}
         view={store.view}
         narrow={narrow()}
-        onBack={() => setStore("view", "inbox")}
+        onBack={() =>
+          setStore("view", store.view === "detail" ? store.backView : "inbox")
+        }
       />
       <box flexGrow={1} minHeight={0} alignItems="center">
         <box
@@ -366,17 +464,44 @@ function App(props: { config: Config }) {
                 onDemo={openDemo}
               />
             </Match>
+            <Match
+              when={
+                (store.status === "ready" || store.status === "empty") &&
+                store.view === "stack" &&
+                stack()
+              }
+            >
+              <StackTimeline
+                stack={stack()!}
+                pullRequests={store.workspace?.pullRequests ?? []}
+                selected={store.stackSelected}
+                dense={dense()}
+                narrow={narrow()}
+                onSelect={(index) => setStore("stackSelected", index)}
+                onOpen={openPullRequestByNumber}
+              />
+            </Match>
             <Match when={store.status === "empty"}>
               <EmptyWorkspace
                 repository={store.repository}
                 refreshing={store.refreshing}
+                stack={stack()}
                 onRefresh={() => void refresh()}
+                onOpenStack={() => void openStack()}
               />
             </Match>
             <Match when={store.status === "ready" && store.workspace}>
-              <Show
-                when={store.view === "inbox"}
-                fallback={
+              <Switch>
+                <Match when={store.view === "inbox"}>
+                  <Inbox
+                    workspace={store.workspace!}
+                    selected={store.selected}
+                    dense={dense()}
+                    onSelect={openPullRequest}
+                    onOpenStack={() => void openStack()}
+                  />
+                </Match>
+                <Match when={store.view === "detail"}>
                   <PullRequestDetail
                     pullRequest={selected()}
                     section={store.section}
@@ -387,22 +512,15 @@ function App(props: { config: Config }) {
                       execute(commands.find((item) => item.id === "merge")!)
                     }
                   />
-                }
-              >
-                <Inbox
-                  workspace={store.workspace!}
-                  selected={store.selected}
-                  dense={dense()}
-                  onSelect={openPullRequest}
-                />
-              </Show>
+                </Match>
+              </Switch>
             </Match>
           </Switch>
         </box>
       </box>
       <StatusBar
         toast={store.toast}
-        status={store.status}
+        status={store.view === "stack" ? "ready" : store.status}
         view={store.view}
         dense={dense()}
         narrow={narrow()}
@@ -458,10 +576,10 @@ function Header(props: {
       >
         <box flexDirection="row" gap={1}>
           <ProductBrand />
-          <Show when={props.view === "detail"}>
+          <Show when={props.view !== "inbox"}>
             <text fg={theme.subtle}>/</text>
             <text fg={theme.muted} onMouseUp={props.onBack}>
-              pull requests
+              {props.view === "stack" ? "stack" : "pull requests"}
             </text>
           </Show>
         </box>
@@ -525,7 +643,9 @@ function StartupState(props: { phase: LoadPhase; repository?: string }) {
   const label = () =>
     props.phase === "repository"
       ? "Finding your GitHub workspace"
-      : "Loading pull requests";
+      : props.phase === "pullRequests"
+        ? "Loading pull requests"
+        : "Checking stacked pull requests";
 
   return (
     <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
@@ -544,7 +664,9 @@ function StartupState(props: { phase: LoadPhase; repository?: string }) {
 function EmptyWorkspace(props: {
   repository?: string;
   refreshing: boolean;
+  stack?: StackData;
   onRefresh: () => void;
+  onOpenStack: () => void;
 }) {
   return (
     <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
@@ -568,6 +690,19 @@ function EmptyWorkspace(props: {
           {props.refreshing ? "Checking again…" : "[r] Check again"}
         </text>
       </box>
+      <Show when={props.stack}>
+        {(stack: () => StackData) => (
+          <box flexDirection="row" gap={1} paddingTop={1}>
+            <text fg={theme.muted}>
+              {stack().branches.length} stacked branch
+              {stack().branches.length === 1 ? "" : "es"} still in your checkout
+            </text>
+            <text fg={theme.primaryBright} onMouseUp={props.onOpenStack}>
+              [s] View stack
+            </text>
+          </box>
+        )}
+      </Show>
     </box>
   );
 }
@@ -618,7 +753,13 @@ function Inbox(props: {
   selected: number;
   dense: boolean;
   onSelect: (index: number) => void;
+  onOpenStack: () => void;
 }) {
+  const stack = () =>
+    props.workspace.stack?.status === "ready"
+      ? props.workspace.stack.data
+      : undefined;
+
   return (
     <box flexGrow={1} minHeight={0} paddingTop={props.dense ? 0 : 1}>
       <box flexShrink={0} paddingLeft={1} paddingBottom={props.dense ? 1 : 2}>
@@ -629,6 +770,11 @@ function Inbox(props: {
           {`${props.workspace.pullRequests.length} open pull request${props.workspace.pullRequests.length === 1 ? "" : "s"} · start with the highlighted one`}
         </text>
       </box>
+      <Show when={stack()}>
+        {(data: () => StackData) => (
+          <StackSummary stack={data()} onOpen={props.onOpenStack} />
+        )}
+      </Show>
       <scrollbox flexGrow={1} scrollbarOptions={{ visible: false }}>
         <For each={props.workspace.pullRequests}>
           {(pullRequest, index) => {
@@ -672,6 +818,171 @@ function Inbox(props: {
       </scrollbox>
     </box>
   );
+}
+
+function StackSummary(props: { stack: StackData; onOpen: () => void }) {
+  const needsRebase = () =>
+    props.stack.branches.filter((branch) => branch.needsRebase).length;
+  return (
+    <box
+      flexShrink={0}
+      flexDirection="row"
+      justifyContent="space-between"
+      marginBottom={1}
+      paddingLeft={1}
+      paddingRight={1}
+      onMouseUp={props.onOpen}
+    >
+      <text fg={theme.muted}>
+        <span style={{ fg: theme.primaryBright }}>Stack</span> ·{" "}
+        {props.stack.branches.length} layer
+        {props.stack.branches.length === 1 ? "" : "s"}
+        <Show when={needsRebase() > 0}>
+          <span style={{ fg: theme.danger }}>
+            {" "}
+            · {needsRebase()} needs rebase
+          </span>
+        </Show>
+      </text>
+      <text fg={theme.primaryBright}>[s] open</text>
+    </box>
+  );
+}
+
+function StackTimeline(props: {
+  stack: StackData;
+  pullRequests: PullRequest[];
+  selected: number;
+  dense: boolean;
+  narrow: boolean;
+  onSelect: (index: number) => void;
+  onOpen: (number: number) => void;
+}) {
+  const branches = createMemo(() => [...props.stack.branches].reverse());
+  const pullRequest = (branch: StackBranch) =>
+    branch.pullRequest
+      ? props.pullRequests.find(
+          (item) => item.number === branch.pullRequest?.number,
+        )
+      : undefined;
+  const open = () =>
+    props.stack.branches.filter(
+      (branch) => branch.pullRequest?.state === "OPEN",
+    ).length;
+  const merged = () =>
+    props.stack.branches.filter((branch) => branch.isMerged).length;
+
+  return (
+    <box
+      flexGrow={1}
+      minHeight={0}
+      paddingLeft={1}
+      paddingRight={1}
+      paddingTop={props.dense ? 0 : 1}
+    >
+      <box flexShrink={0} paddingBottom={props.dense ? 1 : 2}>
+        <text fg={theme.text} attributes={TextAttributes.BOLD}>
+          Stacked pull requests
+        </text>
+        <text fg={theme.muted}>
+          Each pull request builds on the one below it.
+        </text>
+        <text fg={theme.subtle}>
+          {props.stack.branches.length} layer
+          {props.stack.branches.length === 1 ? "" : "s"} · {open()} open ·{" "}
+          {merged()} merged
+        </text>
+      </box>
+
+      <scrollbox flexGrow={1} scrollbarOptions={{ visible: false }}>
+        <For each={branches()}>
+          {(branch, index) => {
+            const active = () => index() === props.selected;
+            const state = () => stackBranchState(branch);
+            const details = () => pullRequest(branch);
+            const parent = () =>
+              branches()[index() + 1]?.name ?? props.stack.trunk;
+            return (
+              <>
+                <box
+                  flexDirection="row"
+                  paddingLeft={1}
+                  paddingRight={1}
+                  paddingTop={props.dense ? 0 : 1}
+                  paddingBottom={props.dense ? 0 : 1}
+                  backgroundColor={active() ? theme.selected : transparent}
+                  onMouseUp={() => {
+                    props.onSelect(index());
+                    if (branch.pullRequest)
+                      props.onOpen(branch.pullRequest.number);
+                  }}
+                >
+                  <box width={3} flexShrink={0} alignItems="center">
+                    <text fg={branch.isCurrent ? theme.primary : theme.subtle}>
+                      {branch.isCurrent ? "◆" : "○"}
+                    </text>
+                  </box>
+                  <box flexGrow={1} minWidth={0}>
+                    <box flexDirection="row" justifyContent="space-between">
+                      <text
+                        fg={active() ? theme.text : theme.muted}
+                        attributes={active() ? TextAttributes.BOLD : undefined}
+                      >
+                        {branch.pullRequest
+                          ? `#${branch.pullRequest.number} `
+                          : ""}
+                        {branch.name}
+                      </text>
+                      <text fg={state().tone}>
+                        {branch.isCurrent ? "current · " : ""}
+                        {state().label}
+                      </text>
+                    </box>
+                    <Show when={!props.narrow}>
+                      <text fg={theme.subtle}>
+                        {details()?.title ?? `builds on ${parent()}`}
+                      </text>
+                    </Show>
+                  </box>
+                </box>
+                <box height={1} paddingLeft={2}>
+                  <text fg={theme.border}>│</text>
+                </box>
+              </>
+            );
+          }}
+        </For>
+        <box flexDirection="row" paddingLeft={1} paddingRight={1}>
+          <box width={3} flexShrink={0} alignItems="center">
+            <text fg={theme.success}>◆</text>
+          </box>
+          <box flexGrow={1} flexDirection="row" justifyContent="space-between">
+            <text fg={theme.muted}>{props.stack.trunk}</text>
+            <text fg={theme.success}>trunk</text>
+          </box>
+        </box>
+        <Show when={branches().length === 0}>
+          <box paddingTop={2} alignItems="center">
+            <text fg={theme.muted}>This stack has no branches yet.</text>
+          </box>
+        </Show>
+      </scrollbox>
+    </box>
+  );
+}
+
+function stackBranchState(branch: StackBranch): {
+  label: string;
+  tone: string;
+} {
+  if (branch.needsRebase) return { label: "needs rebase", tone: theme.danger };
+  if (branch.isQueued || branch.pullRequest?.state === "QUEUED")
+    return { label: "queued", tone: theme.warning };
+  if (branch.isMerged || branch.pullRequest?.state === "MERGED")
+    return { label: "merged", tone: theme.success };
+  if (branch.pullRequest)
+    return { label: "open PR", tone: theme.primaryBright };
+  return { label: "local only", tone: theme.muted };
 }
 
 function PullRequestDetail(props: {
@@ -995,6 +1306,17 @@ function StatusBar(props: {
                   <span style={{ fg: theme.primaryBright }}>esc</span> back
                 </text>
               </Show>
+              <Show when={props.view === "stack"}>
+                <text fg={theme.muted}>
+                  <span style={{ fg: theme.primaryBright }}>↑↓</span> layer
+                </text>
+                <text fg={theme.muted}>
+                  <span style={{ fg: theme.primaryBright }}>enter</span> open
+                </text>
+                <text fg={theme.muted}>
+                  <span style={{ fg: theme.primaryBright }}>esc</span> back
+                </text>
+              </Show>
               <text fg={theme.muted}>
                 <span style={{ fg: theme.primaryBright }}>/</span> actions
               </text>
@@ -1150,6 +1472,12 @@ function HelpDialog(props: { view: View; onClose: () => void }) {
           <HelpRow keys="o c f v r" label="Open a detail section" />
           <HelpRow keys="m" label="Preview a merge safely" />
         </Show>
+        <Show when={props.view === "stack"}>
+          <HelpRow keys="↑ ↓  or  j k" label="Move through stack layers" />
+          <HelpRow keys="enter" label="Open the pull request when available" />
+          <HelpRow keys="esc  or  b" label="Go back to pull requests" />
+        </Show>
+        <HelpRow keys="s" label="Open the current stacked pull requests" />
         <HelpRow keys="/  or  ctrl+p" label="Search every action" />
         <HelpRow keys="ctrl+r" label="Refresh from GitHub" />
         <HelpRow keys="q" label="Quit" />

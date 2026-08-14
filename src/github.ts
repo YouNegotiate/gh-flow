@@ -1,4 +1,5 @@
-import type { Check, PullRequest, WorkspaceData } from "./domain";
+import type { Check, PullRequest, StackContext, WorkspaceData } from "./domain";
+import { describeStackContext, loadStackContext } from "./stack";
 import type { LoadPhase } from "./workspace-state";
 
 type GhResult = { stdout: string; stderr: string; exitCode: number };
@@ -158,6 +159,7 @@ export async function loadWorkspace(
         "--json",
         fields,
       ];
+  const stackPromise = loadStackForRepository(repository, resolved);
   const result = await gh(args);
   if (result.exitCode !== 0)
     throw new Error(
@@ -167,10 +169,33 @@ export async function loadWorkspace(
     | Record<string, unknown>
     | Record<string, unknown>[];
   const values = Array.isArray(parsed) ? parsed : [parsed];
+  onProgress?.({ phase: "stack", repository: resolved });
+  const stack = await stackPromise;
   return {
     repository: resolved,
     pullRequests: values.map((value) => normalizePullRequest(resolved, value)),
     source: "github",
+    stack,
+  };
+}
+
+async function loadStackForRepository(
+  requestedRepository: string | undefined,
+  resolvedRepository: string,
+): Promise<StackContext> {
+  if (!requestedRepository) return loadStackContext();
+
+  try {
+    const localRepository = await resolveRepository();
+    if (localRepository.toLowerCase() === resolvedRepository.toLowerCase())
+      return loadStackContext();
+  } catch {
+    // An explicit --repo can be used outside a checkout. Stack metadata cannot.
+  }
+
+  return {
+    status: "local-unavailable",
+    message: `Open ${resolvedRepository} locally to use stacked pull requests`,
   };
 }
 
@@ -197,8 +222,10 @@ export async function doctor(): Promise<
     name: "GitHub authentication",
     detail: auth.exitCode === 0 ? "Authenticated with gh" : auth.stderr.trim(),
   });
+  let hasRepositoryContext = false;
   try {
     const repository = await resolveRepository();
+    hasRepositoryContext = true;
     checks.push({
       status: "PASS",
       name: "Repository context",
@@ -209,6 +236,17 @@ export async function doctor(): Promise<
       status: "WARN",
       name: "Repository context",
       detail: "No repository detected; use --repo OWNER/REPO",
+    });
+  }
+  if (hasRepositoryContext) {
+    const stack = await loadStackContext();
+    checks.push({
+      status:
+        stack.status === "ready" || stack.status === "not-in-stack"
+          ? "PASS"
+          : "WARN",
+      name: "Stacked pull requests",
+      detail: describeStackContext(stack),
     });
   }
   return checks;
