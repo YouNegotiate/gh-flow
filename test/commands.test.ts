@@ -11,4 +11,10 @@ describe("filterCommands", () => {
     expect(filterCommands("status runs")[0]?.id).toBe("checks");
     expect(filterCommands("branch order")[0]?.id).toBe("stack");
   });
+
+  test("labels remote reads and writes before execution", () => {
+    expect(filterCommands("merge")[0]?.intent).toBe("write");
+    expect(filterCommands("status runs")[0]?.intent).toBe("read");
+    expect(filterCommands("keyboard help")[0]?.intent).toBe("local");
+  });
 });

@@ -18,6 +18,7 @@ export type Command = {
   title: string;
   description: string;
   category: "Navigate" | "Pull request" | "Application";
+  intent: "read" | "write" | "local";
   shortcut?: string;
   section?: Section;
 };
@@ -28,6 +29,7 @@ export const commands: Command[] = [
     title: "Open stacked pull requests",
     description: "See branch order, pull requests, and rebase state",
     category: "Navigate",
+    intent: "read",
     shortcut: "s",
   },
   {
@@ -35,6 +37,7 @@ export const commands: Command[] = [
     title: "Open overview",
     description: "Summary and readiness",
     category: "Navigate",
+    intent: "read",
     shortcut: "o",
     section: "overview",
   },
@@ -43,6 +46,7 @@ export const commands: Command[] = [
     title: "Open conversation",
     description: "Review threads and comments",
     category: "Navigate",
+    intent: "read",
     shortcut: "v",
     section: "conversation",
   },
@@ -51,6 +55,7 @@ export const commands: Command[] = [
     title: "Open changed files",
     description: "Files and line counts",
     category: "Navigate",
+    intent: "read",
     shortcut: "f",
     section: "files",
   },
@@ -59,22 +64,25 @@ export const commands: Command[] = [
     title: "Inspect checks",
     description: "Status runs, failures, and pending jobs",
     category: "Navigate",
+    intent: "read",
     shortcut: "c",
     section: "checks",
   },
   {
     id: "review",
     title: "Prepare review",
-    description: "Approve or request changes",
+    description: "Inspect review readiness before deciding",
     category: "Pull request",
+    intent: "read",
     shortcut: "r",
     section: "review",
   },
   {
     id: "merge",
-    title: "Preview merge",
-    description: "Explain effects before confirmation",
+    title: "Merge pull request",
+    description: "Review effects, confirm, then merge on GitHub",
     category: "Pull request",
+    intent: "write",
     shortcut: "m",
   },
   {
@@ -82,6 +90,7 @@ export const commands: Command[] = [
     title: "Refresh from GitHub",
     description: "Reload this repository through gh",
     category: "Application",
+    intent: "read",
     shortcut: "ctrl+r",
   },
   {
@@ -89,6 +98,7 @@ export const commands: Command[] = [
     title: "Show keyboard help",
     description: "All navigation and action keys",
     category: "Application",
+    intent: "local",
     shortcut: "?",
   },
   {
@@ -96,6 +106,7 @@ export const commands: Command[] = [
     title: "Quit gh-flow",
     description: "Return to your shell",
     category: "Application",
+    intent: "local",
     shortcut: "q",
   },
 ];

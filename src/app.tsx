@@ -2,6 +2,7 @@ import {
   createCliRenderer,
   InputRenderable,
   RGBA,
+  ScrollBoxRenderable,
   TextAttributes,
   type KeyEvent,
 } from "@opentui/core";
@@ -16,6 +17,7 @@ import {
   Match,
   Show,
   Switch,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -23,6 +25,7 @@ import {
 } from "solid-js";
 import { createStore } from "solid-js/store";
 import { mergePlan } from "./actions";
+import { recordActionEvent } from "./audit";
 import type { Config } from "./cli";
 import { commands, filterCommands, type Command } from "./commands";
 import type {
@@ -34,7 +37,7 @@ import type {
   StackData,
   WorkspaceData,
 } from "./domain";
-import { loadWorkspace } from "./github";
+import { executeActionPlan, loadWorkspace } from "./github";
 import { describeStackContext } from "./stack";
 import { theme, transparent } from "./theme";
 import {
@@ -45,6 +48,13 @@ import {
 
 type Overlay = "none" | "palette" | "help" | "confirm";
 type View = "inbox" | "detail" | "stack";
+type ToastTone = "info" | "success" | "warning" | "error";
+
+type ToastState = {
+  message: string;
+  tone: ToastTone;
+  busy?: boolean;
+};
 
 type Store = {
   workspace?: WorkspaceData;
@@ -60,8 +70,10 @@ type Store = {
   error?: string;
   refreshing: boolean;
   paletteIndex: number;
-  toast: string;
+  toast?: ToastState;
   action?: ActionPlan;
+  actionRunning: boolean;
+  actionError?: string;
 };
 
 const sectionLabels: Record<Section, string> = {
@@ -91,6 +103,7 @@ function App(props: { config: Config }) {
   const initial = initialWorkspaceState(props.config);
   const [store, setStore] = createStore<Store>({
     ...initial,
+    toast: { message: initial.toast, tone: "info", busy: true },
     selected: 0,
     stackSelected: 0,
     view: props.config.pullRequest ? "detail" : "inbox",
@@ -99,9 +112,11 @@ function App(props: { config: Config }) {
     overlay: "none",
     refreshing: false,
     paletteIndex: 0,
+    actionRunning: false,
   });
   const [query, setQuery] = createSignal("");
   let paletteInput: InputRenderable | undefined;
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
   const selected = createMemo(
     () => store.workspace?.pullRequests[store.selected],
@@ -111,21 +126,42 @@ function App(props: { config: Config }) {
     return context?.status === "ready" ? context.data : undefined;
   });
   const filtered = createMemo(() =>
-    filterCommands(query()).slice(0, dimensions().height < 30 ? 5 : 8),
+    filterCommands(query()).slice(0, dimensions().height < 30 ? 7 : 9),
   );
   const dense = createMemo(() => dimensions().height < 29);
   const narrow = createMemo(() => dimensions().width < 96);
+  const pageSize = createMemo(() =>
+    Math.max(1, Math.floor((dimensions().height - 10) / (dense() ? 2 : 4))),
+  );
 
-  async function refresh() {
+  function showToast(
+    message: string,
+    tone: ToastTone = "info",
+    options: { busy?: boolean; persist?: boolean } = {},
+  ) {
+    if (toastTimer) clearTimeout(toastTimer);
+    setStore("toast", { message, tone, busy: options.busy });
+    if (options.persist || options.busy) return;
+    toastTimer = setTimeout(() => setStore("toast", undefined), 4_500);
+  }
+
+  function dismissToast() {
+    if (toastTimer) clearTimeout(toastTimer);
+    setStore("toast", undefined);
+  }
+
+  async function refresh(options: { announce?: boolean } = {}) {
+    const announce = options.announce !== false;
     const startup = !store.workspace;
     if (startup) {
       setStore("status", "loading");
       setStore("phase", "repository");
       setStore("repository", props.config.repository);
       setStore("error", undefined);
-      setStore("toast", "Finding your GitHub workspace…");
-    } else {
-      setStore("toast", "Refreshing from GitHub…");
+      if (announce)
+        showToast("Finding your GitHub workspace…", "info", { busy: true });
+    } else if (announce) {
+      showToast("Refreshing from GitHub…", "info", { busy: true });
     }
     setStore("refreshing", true);
     try {
@@ -135,14 +171,16 @@ function App(props: { config: Config }) {
         (progress) => {
           setStore("phase", progress.phase);
           if (progress.repository) setStore("repository", progress.repository);
-          setStore(
-            "toast",
-            progress.phase === "repository"
-              ? "Finding your GitHub workspace…"
-              : progress.phase === "pullRequests"
-                ? "Loading pull requests…"
-                : "Checking stacked pull requests…",
-          );
+          if (announce)
+            showToast(
+              progress.phase === "repository"
+                ? "Finding your GitHub workspace…"
+                : progress.phase === "pullRequests"
+                  ? "Loading pull requests…"
+                  : "Checking stacked pull requests…",
+              "info",
+              { busy: true },
+            );
         },
       );
       setStore("workspace", workspace);
@@ -155,22 +193,25 @@ function App(props: { config: Config }) {
         workspace.pullRequests.length === 0 ? "empty" : "ready",
       );
       setStore("error", undefined);
-      setStore(
-        "toast",
-        workspace.pullRequests.length === 0
-          ? "You are all caught up"
-          : `${workspace.pullRequests.length} open pull request${workspace.pullRequests.length === 1 ? "" : "s"}`,
-      );
+      if (announce)
+        showToast(
+          workspace.pullRequests.length === 0
+            ? "You are all caught up"
+            : `${workspace.pullRequests.length} open pull request${workspace.pullRequests.length === 1 ? "" : "s"}`,
+          "success",
+        );
+      return true;
     } catch (error) {
       const message =
         error instanceof Error ? error.message.split("\n")[0] : String(error);
       if (store.workspace) {
-        setStore("toast", `Refresh failed — ${message}`);
+        if (announce) showToast(`Refresh failed — ${message}`, "error");
       } else {
         setStore("status", "error");
         setStore("error", message);
-        setStore("toast", "Couldn't load GitHub");
+        if (announce) showToast("Couldn't load GitHub", "error");
       }
+      return false;
     } finally {
       setStore("refreshing", false);
     }
@@ -178,6 +219,10 @@ function App(props: { config: Config }) {
 
   onMount(() => {
     void refresh();
+  });
+
+  onCleanup(() => {
+    if (toastTimer) clearTimeout(toastTimer);
   });
 
   function openOverlay(overlay: Overlay) {
@@ -189,16 +234,23 @@ function App(props: { config: Config }) {
   }
 
   function closeOverlay(message?: string) {
+    if (store.actionRunning) return;
     paletteInput?.blur();
     setStore("overlay", "none");
     setStore("action", undefined);
-    if (message) setStore("toast", message);
+    setStore("actionError", undefined);
+    if (message) showToast(message);
   }
 
-  function movePullRequest(direction: number) {
+  function movePullRequest(direction: number, wrap = true) {
     const count = store.workspace?.pullRequests.length ?? 0;
     if (!count) return;
-    setStore("selected", (store.selected + direction + count) % count);
+    setStore(
+      "selected",
+      wrap
+        ? (store.selected + direction + count) % count
+        : Math.max(0, Math.min(count - 1, store.selected + direction)),
+    );
   }
 
   function openPullRequest(
@@ -218,7 +270,7 @@ function App(props: { config: Config }) {
         (pullRequest) => pullRequest.number === number,
       ) ?? -1;
     if (index < 0) {
-      setStore("toast", `PR #${number} is not open in the attention queue`);
+      showToast(`PR #${number} is not open in the attention queue`, "warning");
       return;
     }
     openPullRequest(index, "stack");
@@ -228,11 +280,11 @@ function App(props: { config: Config }) {
     const data = stack();
     if (!data) {
       const context = store.workspace?.stack;
-      setStore(
-        "toast",
+      showToast(
         context
           ? describeStackContext(context)
           : "Stacked pull requests are unavailable in this workspace",
+        "warning",
       );
       return false;
     }
@@ -241,19 +293,20 @@ function App(props: { config: Config }) {
     const current = branches.findIndex((branch) => branch.isCurrent);
     setStore("stackSelected", current >= 0 ? current : 0);
     setStore("view", "stack");
-    setStore(
-      "toast",
+    showToast(
       `${data.branches.length} branch${data.branches.length === 1 ? "" : "es"} stacked on ${data.trunk}`,
     );
     return true;
   }
 
-  function moveStack(direction: number) {
+  function moveStack(direction: number, wrap = true) {
     const count = stack()?.branches.length ?? 0;
     if (!count) return;
     setStore(
       "stackSelected",
-      (store.stackSelected + direction + count) % count,
+      wrap
+        ? (store.stackSelected + direction + count) % count
+        : Math.max(0, Math.min(count - 1, store.stackSelected + direction)),
     );
   }
 
@@ -262,7 +315,10 @@ function App(props: { config: Config }) {
       store.stackSelected
     ];
     if (!branch?.pullRequest) {
-      setStore("toast", `${branch?.name ?? "This branch"} has no pull request`);
+      showToast(
+        `${branch?.name ?? "This branch"} has no pull request`,
+        "warning",
+      );
       return;
     }
     openPullRequestByNumber(branch.pullRequest.number);
@@ -270,13 +326,45 @@ function App(props: { config: Config }) {
 
   function showSection(section: Section) {
     if (!selected()) {
-      setStore("toast", "No pull request selected");
+      showToast("No pull request selected", "warning");
       return;
     }
     if (store.view !== "detail")
       setStore("backView", store.view === "stack" ? "stack" : "inbox");
     setStore("view", "detail");
     setStore("section", section);
+  }
+
+  async function confirmAction() {
+    const action = store.action;
+    if (!action || store.actionRunning) return;
+
+    setStore("actionRunning", true);
+    setStore("actionError", undefined);
+    showToast(`${action.title} is running…`, "info", {
+      busy: true,
+      persist: true,
+    });
+    try {
+      await executeActionPlan(action);
+      await recordActionEvent(action, "succeeded");
+      setStore("actionRunning", false);
+      setStore("overlay", "none");
+      setStore("action", undefined);
+      const refreshed = await refresh({ announce: false });
+      showToast(
+        refreshed
+          ? `${action.title} completed`
+          : `${action.title} completed, but the workspace could not refresh`,
+        refreshed ? "success" : "warning",
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await recordActionEvent(action, "failed");
+      setStore("actionRunning", false);
+      setStore("actionError", message);
+      showToast(`${action.title} failed — ${message.split("\n")[0]}`, "error");
+    }
   }
 
   function execute(command: Command) {
@@ -289,13 +377,15 @@ function App(props: { config: Config }) {
       case "stack":
         paletteInput?.blur();
         if (openStack()) closeOverlay();
-        else closeOverlay(store.toast);
+        else closeOverlay();
         return;
       case "merge": {
         const pullRequest = selected();
         if (!pullRequest) return;
         paletteInput?.blur();
         setStore("action", mergePlan(pullRequest));
+        setStore("actionRunning", false);
+        setStore("actionError", undefined);
         setStore("overlay", "confirm");
         return;
       }
@@ -344,10 +434,10 @@ function App(props: { config: Config }) {
     }
 
     if (store.overlay === "confirm") {
+      if (store.actionRunning) return;
       if (["escape", "n", "q"].includes(key.name))
         closeOverlay("Cancelled — nothing changed");
-      if (["return", "y"].includes(key.name))
-        closeOverlay("Preview complete — live writes are not enabled yet");
+      if (["return", "y"].includes(key.name)) void confirmAction();
       return;
     }
 
@@ -376,6 +466,14 @@ function App(props: { config: Config }) {
     if (store.view === "inbox") {
       if (["j", "down"].includes(key.name)) return movePullRequest(1);
       if (["k", "up"].includes(key.name)) return movePullRequest(-1);
+      if (key.name === "pagedown") return movePullRequest(pageSize(), false);
+      if (key.name === "pageup") return movePullRequest(-pageSize(), false);
+      if (key.name === "home") return setStore("selected", 0);
+      if (key.name === "end")
+        return setStore(
+          "selected",
+          Math.max(0, (store.workspace?.pullRequests.length ?? 1) - 1),
+        );
       if (["return", "o", "right"].includes(key.name)) return openPullRequest();
       return;
     }
@@ -383,6 +481,14 @@ function App(props: { config: Config }) {
     if (store.view === "stack") {
       if (["j", "down"].includes(key.name)) return moveStack(1);
       if (["k", "up"].includes(key.name)) return moveStack(-1);
+      if (key.name === "pagedown") return moveStack(pageSize(), false);
+      if (key.name === "pageup") return moveStack(-pageSize(), false);
+      if (key.name === "home") return setStore("stackSelected", 0);
+      if (key.name === "end")
+        return setStore(
+          "stackSelected",
+          Math.max(0, (stack()?.branches.length ?? 1) - 1),
+        );
       if (["return", "o", "right"].includes(key.name))
         return openSelectedStackPullRequest();
       if (["escape", "backspace", "b", "left"].includes(key.name)) {
@@ -494,8 +600,11 @@ function App(props: { config: Config }) {
           </Switch>
         </box>
       </box>
+      <ToastNotice
+        toast={store.overlay === "none" ? store.toast : undefined}
+        onDismiss={dismissToast}
+      />
       <StatusBar
-        toast={store.toast}
         status={store.view === "stack" ? "ready" : store.status}
         view={store.view}
         dense={dense()}
@@ -525,6 +634,9 @@ function App(props: { config: Config }) {
       <Show when={store.overlay === "confirm" && store.action}>
         <ActionDialog
           action={store.action!}
+          running={store.actionRunning}
+          error={store.actionError}
+          onConfirm={() => void confirmAction()}
           onClose={() => closeOverlay("Cancelled — nothing changed")}
         />
       </Show>
@@ -723,10 +835,17 @@ function Inbox(props: {
   onSelect: (index: number) => void;
   onOpenStack: () => void;
 }) {
+  let list: ScrollBoxRenderable | undefined;
   const stack = () =>
     props.workspace.stack?.status === "ready"
       ? props.workspace.stack.data
       : undefined;
+
+  createEffect(() => {
+    const number = props.workspace.pullRequests[props.selected]?.number;
+    if (number === undefined) return;
+    queueMicrotask(() => list?.scrollChildIntoView(`inbox-pr-${number}`));
+  });
 
   return (
     <box flexGrow={1} minHeight={0} paddingTop={props.dense ? 0 : 1}>
@@ -743,13 +862,18 @@ function Inbox(props: {
           <StackSummary stack={data()} onOpen={props.onOpenStack} />
         )}
       </Show>
-      <scrollbox flexGrow={1} scrollbarOptions={{ visible: false }}>
+      <scrollbox
+        flexGrow={1}
+        ref={(scrollbox) => (list = scrollbox)}
+        scrollbarOptions={{ visible: false }}
+      >
         <For each={props.workspace.pullRequests}>
           {(pullRequest, index) => {
             const active = () => index() === props.selected;
             const state = () => pullRequestState(pullRequest);
             return (
               <box
+                id={`inbox-pr-${pullRequest.number}`}
                 paddingLeft={1}
                 paddingRight={1}
                 paddingTop={props.dense ? 0 : 1}
@@ -826,6 +950,7 @@ function StackTimeline(props: {
   onSelect: (index: number) => void;
   onOpen: (number: number) => void;
 }) {
+  let timeline: ScrollBoxRenderable | undefined;
   const branches = createMemo(() => [...props.stack.branches].reverse());
   const pullRequest = (branch: StackBranch) =>
     branch.pullRequest
@@ -839,6 +964,13 @@ function StackTimeline(props: {
     ).length;
   const merged = () =>
     props.stack.branches.filter((branch) => branch.isMerged).length;
+
+  createEffect(() => {
+    const selected = props.selected;
+    queueMicrotask(() =>
+      timeline?.scrollChildIntoView(`stack-branch-${selected}`),
+    );
+  });
 
   return (
     <box
@@ -862,7 +994,11 @@ function StackTimeline(props: {
         </text>
       </box>
 
-      <scrollbox flexGrow={1} scrollbarOptions={{ visible: false }}>
+      <scrollbox
+        flexGrow={1}
+        ref={(scrollbox) => (timeline = scrollbox)}
+        scrollbarOptions={{ visible: false }}
+      >
         <For each={branches()}>
           {(branch, index) => {
             const active = () => index() === props.selected;
@@ -873,6 +1009,7 @@ function StackTimeline(props: {
             return (
               <>
                 <box
+                  id={`stack-branch-${index()}`}
                   flexDirection="row"
                   paddingLeft={1}
                   paddingRight={1}
@@ -1180,10 +1317,10 @@ function DetailSection(props: {
             Read the changes and checks before making a decision.
           </text>
           <text fg={theme.primary} onMouseUp={props.onMerge}>
-            [m] Preview what merging would do
+            [m] Review and merge on GitHub
           </text>
           <text fg={theme.warning}>
-            GitHub write actions are preview-only in this version.
+            Write actions always show their target and require confirmation.
           </text>
         </box>
       </Match>
@@ -1191,8 +1328,61 @@ function DetailSection(props: {
   );
 }
 
+function ToastNotice(props: { toast?: ToastState; onDismiss: () => void }) {
+  const dimensions = useTerminalDimensions();
+  const tone = (toast: ToastState) =>
+    ({
+      info: theme.primaryBright,
+      success: theme.success,
+      warning: theme.warning,
+      error: theme.danger,
+    })[toast.tone];
+  const marker = (toast: ToastState) =>
+    ({ info: "i", success: "✓", warning: "!", error: "×" })[toast.tone];
+
+  return (
+    <Show when={props.toast}>
+      {(toast: () => ToastState) => (
+        <box
+          position="absolute"
+          right={dimensions().width < 64 ? 1 : 2}
+          bottom={3}
+          width={Math.min(64, Math.max(18, dimensions().width - 4))}
+          minHeight={3}
+          zIndex={2000}
+          flexDirection="row"
+          alignItems="center"
+          justifyContent="space-between"
+          gap={1}
+          paddingLeft={2}
+          paddingRight={1}
+          paddingTop={1}
+          paddingBottom={1}
+          backgroundColor={theme.panel}
+          border={["left"]}
+          borderColor={tone(toast())}
+        >
+          <box flexGrow={1} minWidth={0} flexDirection="row" gap={1}>
+            <Show
+              when={toast().busy}
+              fallback={<text fg={tone(toast())}>{marker(toast())}</text>}
+            >
+              <Spinner />
+            </Show>
+            <text fg={theme.text}>{toast().message}</text>
+          </box>
+          <Show when={!toast().busy}>
+            <text fg={theme.subtle} onMouseUp={props.onDismiss}>
+              ×
+            </text>
+          </Show>
+        </box>
+      )}
+    </Show>
+  );
+}
+
 function StatusBar(props: {
-  toast: string;
   status: WorkspaceStatus;
   view: View;
   dense: boolean;
@@ -1218,7 +1408,13 @@ function StatusBar(props: {
         paddingRight={2}
       >
         <Show when={!props.narrow}>
-          <text fg={theme.muted}>{props.toast}</text>
+          <text fg={theme.subtle}>
+            {props.view === "inbox"
+              ? "PULL REQUESTS"
+              : props.view === "stack"
+                ? "STACK"
+                : "PULL REQUEST DETAIL"}
+          </text>
         </Show>
         <box flexDirection="row" gap={2}>
           <Switch>
@@ -1351,6 +1547,14 @@ function CommandPalette(props: {
         <For each={props.commands}>
           {(command, index) => {
             const active = () => index() === props.selected;
+            const intentTone = () =>
+              active()
+                ? theme.background
+                : command.intent === "write"
+                  ? theme.warning
+                  : command.intent === "read"
+                    ? theme.primaryBright
+                    : theme.subtle;
             return (
               <box
                 paddingLeft={3}
@@ -1367,9 +1571,14 @@ function CommandPalette(props: {
                   >
                     {command.title}
                   </text>
-                  <text fg={active() ? theme.background : theme.muted}>
-                    {command.shortcut ?? ""}
-                  </text>
+                  <box flexDirection="row" gap={2}>
+                    <text fg={intentTone()}>
+                      {command.intent.toUpperCase()}
+                    </text>
+                    <text fg={active() ? theme.background : theme.muted}>
+                      {command.shortcut ?? ""}
+                    </text>
+                  </box>
                 </box>
                 <Show when={!dense()}>
                   <text fg={active() ? theme.element : theme.muted}>
@@ -1386,8 +1595,20 @@ function CommandPalette(props: {
           </box>
         </Show>
       </box>
-      <box paddingLeft={3} paddingTop={1}>
+      <box
+        paddingLeft={3}
+        paddingRight={3}
+        paddingTop={1}
+        flexDirection="row"
+        justifyContent="space-between"
+      >
         <text fg={theme.muted}>↑↓ move · enter choose</text>
+        <Show when={!dense()}>
+          <text fg={theme.subtle}>
+            <span style={{ fg: theme.primaryBright }}>READ</span> inspect ·{" "}
+            <span style={{ fg: theme.warning }}>WRITE</span> changes GitHub
+          </text>
+        </Show>
       </box>
     </Modal>
   );
@@ -1411,15 +1632,19 @@ function HelpDialog(props: { view: View; onClose: () => void }) {
         </box>
         <Show when={props.view === "inbox"}>
           <HelpRow keys="↑ ↓  or  j k" label="Move through pull requests" />
+          <HelpRow keys="pgup pgdn" label="Move one visible page" />
+          <HelpRow keys="home end" label="Jump to the first or last item" />
           <HelpRow keys="enter" label="Open the highlighted pull request" />
         </Show>
         <Show when={props.view === "detail"}>
           <HelpRow keys="esc  or  b" label="Go back to pull requests" />
           <HelpRow keys="o c f v r" label="Open a detail section" />
-          <HelpRow keys="m" label="Preview a merge safely" />
+          <HelpRow keys="m" label="Review and confirm a GitHub merge" />
         </Show>
         <Show when={props.view === "stack"}>
           <HelpRow keys="↑ ↓  or  j k" label="Move through stack layers" />
+          <HelpRow keys="pgup pgdn" label="Move one visible page" />
+          <HelpRow keys="home end" label="Jump to the first or last layer" />
           <HelpRow keys="enter" label="Open the pull request when available" />
           <HelpRow keys="esc  or  b" label="Go back to pull requests" />
         </Show>
@@ -1432,53 +1657,125 @@ function HelpDialog(props: { view: View; onClose: () => void }) {
   );
 }
 
-function ActionDialog(props: { action: ActionPlan; onClose: () => void }) {
+function ActionDialog(props: {
+  action: ActionPlan;
+  running: boolean;
+  error?: string;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const dimensions = useTerminalDimensions();
+  const dense = () => dimensions().height < 28;
+
   return (
     <Modal>
-      <box paddingLeft={3} paddingRight={3} gap={1}>
+      <box paddingLeft={3} paddingRight={3} gap={1} flexDirection="column">
         <box
           flexDirection="row"
           justifyContent="space-between"
-          paddingBottom={1}
+          paddingBottom={dense() ? 0 : 1}
         >
           <text fg={theme.text} attributes={TextAttributes.BOLD}>
-            Preview merge
+            {props.action.title}
           </text>
-          <text fg={theme.muted} onMouseUp={props.onClose}>
-            esc
-          </text>
+          <Show when={!props.running}>
+            <text fg={theme.muted} onMouseUp={props.onClose}>
+              esc
+            </text>
+          </Show>
         </box>
-        <text fg={theme.warning}>
-          Nothing will change on GitHub in this version.
-        </text>
+        <box
+          flexDirection="row"
+          gap={1}
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={theme.element}
+          border={["left"]}
+          borderColor={theme.warning}
+        >
+          <text fg={theme.warning} attributes={TextAttributes.BOLD}>
+            WRITE
+          </text>
+          <text fg={theme.muted}>changes GitHub · irreversible</text>
+        </box>
         <text fg={theme.muted}>{props.action.explanation}</text>
-        <box paddingTop={1} gap={1}>
-          <text fg={theme.text}>Target · {props.action.target}</text>
-          <text fg={theme.danger}>
-            This action cannot be undone automatically.
-          </text>
-        </box>
-        <box paddingTop={1}>
-          <text fg={theme.muted}>The equivalent GitHub CLI command is:</text>
+        <text fg={theme.text}>Target · {props.action.target}</text>
+        <Show
+          when={!dense()}
+          fallback={
+            <text fg={theme.muted}>
+              Effects · {props.action.effects.join(" · ")}
+            </text>
+          }
+        >
+          <box flexDirection="column">
+            <text fg={theme.muted}>GitHub will:</text>
+            <For each={props.action.effects}>
+              {(effect) => (
+                <box flexDirection="row" gap={1}>
+                  <text fg={theme.warning}>•</text>
+                  <text fg={theme.text}>{effect}</text>
+                </box>
+              )}
+            </For>
+          </box>
+        </Show>
+        <box flexDirection="column">
+          <text fg={theme.muted}>Exact command</text>
           <box backgroundColor={theme.element} paddingLeft={1} paddingRight={1}>
             <text fg={theme.cyan}>
               {props.action.equivalentCommand.join(" ")}
             </text>
           </box>
         </box>
-        <box
-          flexDirection="row"
-          justifyContent="flex-end"
-          gap={2}
-          paddingTop={1}
+        <Show when={props.error}>
+          {(error: () => string) => (
+            <box
+              flexDirection="column"
+              marginTop={1}
+              paddingLeft={1}
+              paddingRight={1}
+              border={["left"]}
+              borderColor={theme.danger}
+              backgroundColor={theme.element}
+            >
+              <text fg={theme.danger} attributes={TextAttributes.BOLD}>
+                Write failed
+              </text>
+              <text fg={theme.muted}>
+                {dense() ? error().split("\n")[0] : error()}
+              </text>
+            </box>
+          )}
+        </Show>
+        <Show
+          when={props.running}
+          fallback={
+            <box
+              flexDirection="row"
+              justifyContent="flex-end"
+              gap={2}
+              paddingTop={1}
+            >
+              <text fg={theme.muted} onMouseUp={props.onClose}>
+                <b>n</b> cancel
+              </text>
+              <text fg={theme.primary} onMouseUp={props.onConfirm}>
+                <b>y</b> merge now
+              </text>
+            </box>
+          }
         >
-          <text fg={theme.muted}>
-            <b>n</b> cancel
-          </text>
-          <text fg={theme.primary}>
-            <b>y</b> finish preview
-          </text>
-        </box>
+          <box
+            flexDirection="row"
+            justifyContent="flex-end"
+            gap={1}
+            paddingTop={1}
+          >
+            <Spinner />
+            <text fg={theme.text}>Writing to GitHub…</text>
+          </box>
+        </Show>
       </box>
     </Modal>
   );
@@ -1611,7 +1908,7 @@ function nextStep(pullRequest: PullRequest): {
   if (pending)
     return { key: "c", label: "Watch the running check", tone: theme.warning };
   if (pullRequest.reviewDecision.toLowerCase().includes("approved"))
-    return { key: "m", label: "Preview the merge", tone: theme.success };
+    return { key: "m", label: "Review and merge", tone: theme.success };
   return { key: "r", label: "Prepare a review", tone: theme.primary };
 }
 

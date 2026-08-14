@@ -31,6 +31,7 @@ describe("mergePlan", () => {
       String(pullRequest.number),
       "--repo",
       pullRequest.repository,
+      "--merge",
     ]);
   });
 });

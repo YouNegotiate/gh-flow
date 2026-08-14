@@ -63,7 +63,7 @@ GitHub CLI treats a repository named `gh-flow` as the `gh flow` command. For rem
 - Publish release notes with supported platforms and known limitations.
 - Repeat installation without authentication after the repository becomes public.
 - Confirm the extension appears in `gh extension search` through the `gh-extension` topic.
-- Keep GitHub writes preview-only until their confirmation and audit lifecycle is complete.
+- Keep GitHub writes behind explicit target/effect confirmation, visible progress and errors, a post-action refresh, and sanitized local auditing.
 
 ## Approval gates
 
