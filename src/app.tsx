@@ -18,6 +18,7 @@ import {
   Switch,
   createMemo,
   createSignal,
+  onCleanup,
   onMount,
 } from "solid-js";
 import { createStore } from "solid-js/store";
@@ -34,17 +35,25 @@ import type {
 } from "./domain";
 import { loadWorkspace } from "./github";
 import { theme, transparent } from "./theme";
+import {
+  initialWorkspaceState,
+  type LoadPhase,
+  type WorkspaceStatus,
+} from "./workspace-state";
 
 type Overlay = "none" | "palette" | "help" | "confirm";
 type View = "inbox" | "detail";
 
 type Store = {
-  workspace: WorkspaceData;
+  workspace?: WorkspaceData;
   selected: number;
   view: View;
   section: Section;
   overlay: Overlay;
-  loading: boolean;
+  status: WorkspaceStatus;
+  phase: LoadPhase;
+  repository?: string;
+  error?: string;
   refreshing: boolean;
   paletteIndex: number;
   toast: string;
@@ -75,28 +84,21 @@ export async function runTUI(config: Config): Promise<void> {
 function App(props: { config: Config }) {
   const renderer = useRenderer();
   const dimensions = useTerminalDimensions();
-  const initial = demoWorkspace(
-    props.config.repository,
-    props.config.pullRequest,
-  );
+  const initial = initialWorkspaceState(props.config);
   const [store, setStore] = createStore<Store>({
-    workspace: initial,
+    ...initial,
     selected: 0,
     view: props.config.pullRequest ? "detail" : "inbox",
     section: "overview",
     overlay: "none",
-    loading: !props.config.demo,
     refreshing: false,
     paletteIndex: 0,
-    toast: props.config.demo
-      ? "Safe demo — nothing can change on GitHub"
-      : "Connecting through gh…",
   });
   const [query, setQuery] = createSignal("");
   let paletteInput: InputRenderable | undefined;
 
   const selected = createMemo(
-    () => store.workspace.pullRequests[store.selected],
+    () => store.workspace?.pullRequests[store.selected],
   );
   const filtered = createMemo(() =>
     filterCommands(query()).slice(0, dimensions().height < 30 ? 5 : 8),
@@ -105,18 +107,45 @@ function App(props: { config: Config }) {
   const narrow = createMemo(() => dimensions().width < 96);
 
   async function refresh() {
-    if (props.config.demo) {
+    if (store.workspace?.source === "demo") {
       setStore("toast", "Demo refreshed — nothing changed on GitHub");
       return;
+    }
+
+    const startup = !store.workspace;
+    if (startup) {
+      setStore("status", "loading");
+      setStore("phase", "repository");
+      setStore("repository", props.config.repository);
+      setStore("error", undefined);
+      setStore("toast", "Finding your GitHub workspace…");
+    } else {
+      setStore("toast", "Refreshing from GitHub…");
     }
     setStore("refreshing", true);
     try {
       const workspace = await loadWorkspace(
         props.config.repository,
         props.config.pullRequest,
+        (progress) => {
+          setStore("phase", progress.phase);
+          if (progress.repository) setStore("repository", progress.repository);
+          setStore(
+            "toast",
+            progress.phase === "repository"
+              ? "Finding your GitHub workspace…"
+              : "Loading pull requests…",
+          );
+        },
       );
       setStore("workspace", workspace);
+      setStore("repository", workspace.repository);
       setStore("selected", 0);
+      setStore(
+        "status",
+        workspace.pullRequests.length === 0 ? "empty" : "ready",
+      );
+      setStore("error", undefined);
       setStore(
         "toast",
         workspace.pullRequests.length === 0
@@ -126,12 +155,30 @@ function App(props: { config: Config }) {
     } catch (error) {
       const message =
         error instanceof Error ? error.message.split("\n")[0] : String(error);
-      setStore("workspace", { ...initial, notice: message });
-      setStore("toast", "GitHub is unavailable — showing a safe demo");
+      if (store.workspace) {
+        setStore("toast", `Refresh failed — ${message}`);
+      } else {
+        setStore("status", "error");
+        setStore("error", message);
+        setStore("toast", "Couldn’t load GitHub");
+      }
     } finally {
-      setStore("loading", false);
       setStore("refreshing", false);
     }
+  }
+
+  function openDemo() {
+    const workspace = demoWorkspace(
+      store.repository ?? props.config.repository,
+      props.config.pullRequest,
+    );
+    setStore("workspace", workspace);
+    setStore("repository", workspace.repository);
+    setStore("status", "ready");
+    setStore("error", undefined);
+    setStore("selected", 0);
+    setStore("view", props.config.pullRequest ? "detail" : "inbox");
+    setStore("toast", "Safe demo — nothing can change on GitHub");
   }
 
   onMount(() => {
@@ -154,19 +201,23 @@ function App(props: { config: Config }) {
   }
 
   function movePullRequest(direction: number) {
-    const count = store.workspace.pullRequests.length;
+    const count = store.workspace?.pullRequests.length ?? 0;
     if (!count) return;
     setStore("selected", (store.selected + direction + count) % count);
   }
 
   function openPullRequest(index = store.selected) {
-    if (!store.workspace.pullRequests[index]) return;
+    if (!store.workspace?.pullRequests[index]) return;
     setStore("selected", index);
     setStore("section", "overview");
     setStore("view", "detail");
   }
 
   function showSection(section: Section) {
+    if (!selected()) {
+      setStore("toast", "No pull request selected");
+      return;
+    }
     setStore("view", "detail");
     setStore("section", section);
   }
@@ -238,11 +289,26 @@ function App(props: { config: Config }) {
       return;
     }
 
+    if (key.name === "q") return renderer.destroy();
+    if (store.status === "loading") return;
+    if (store.status === "error") {
+      if (key.name === "r" || (key.ctrl && key.name === "r"))
+        return void refresh();
+      if (key.name === "d") return openDemo();
+      if (key.name === "?") return openOverlay("help");
+      return;
+    }
+    if (store.status === "empty") {
+      if (key.name === "r" || (key.ctrl && key.name === "r"))
+        return void refresh();
+      if (key.name === "?") return openOverlay("help");
+      return;
+    }
+
     if (key.ctrl && key.name === "p") return openOverlay("palette");
     if (key.ctrl && key.name === "r") return void refresh();
     if (key.name === "/") return openOverlay("palette");
     if (key.name === "?") return openOverlay("help");
-    if (key.name === "q") return renderer.destroy();
 
     if (store.view === "inbox") {
       if (["j", "down"].includes(key.name)) return movePullRequest(1);
@@ -276,8 +342,8 @@ function App(props: { config: Config }) {
       backgroundColor={theme.background}
     >
       <Header
-        workspace={store.workspace}
-        loading={store.loading || store.refreshing}
+        repository={store.repository}
+        isDemo={store.workspace?.source === "demo"}
         view={store.view}
         narrow={narrow()}
         onBack={() => setStore("view", "inbox")}
@@ -288,33 +354,55 @@ function App(props: { config: Config }) {
           flexGrow={1}
           minHeight={0}
         >
-          <Show
-            when={store.view === "inbox"}
-            fallback={
-              <PullRequestDetail
-                pullRequest={selected()}
-                section={store.section}
-                dense={dense()}
-                narrow={narrow()}
-                onSection={showSection}
-                onMerge={() =>
-                  execute(commands.find((item) => item.id === "merge")!)
-                }
+          <Switch>
+            <Match when={store.status === "loading"}>
+              <StartupState phase={store.phase} repository={store.repository} />
+            </Match>
+            <Match when={store.status === "error"}>
+              <LoadError
+                repository={store.repository}
+                message={store.error ?? "GitHub could not be reached."}
+                onRetry={() => void refresh()}
+                onDemo={openDemo}
               />
-            }
-          >
-            <Inbox
-              workspace={store.workspace}
-              selected={store.selected}
-              dense={dense()}
-              loading={store.loading}
-              onSelect={openPullRequest}
-            />
-          </Show>
+            </Match>
+            <Match when={store.status === "empty"}>
+              <EmptyWorkspace
+                repository={store.repository}
+                refreshing={store.refreshing}
+                onRefresh={() => void refresh()}
+              />
+            </Match>
+            <Match when={store.status === "ready" && store.workspace}>
+              <Show
+                when={store.view === "inbox"}
+                fallback={
+                  <PullRequestDetail
+                    pullRequest={selected()}
+                    section={store.section}
+                    dense={dense()}
+                    narrow={narrow()}
+                    onSection={showSection}
+                    onMerge={() =>
+                      execute(commands.find((item) => item.id === "merge")!)
+                    }
+                  />
+                }
+              >
+                <Inbox
+                  workspace={store.workspace!}
+                  selected={store.selected}
+                  dense={dense()}
+                  onSelect={openPullRequest}
+                />
+              </Show>
+            </Match>
+          </Switch>
         </box>
       </box>
       <StatusBar
         toast={store.toast}
+        status={store.status}
         view={store.view}
         dense={dense()}
         narrow={narrow()}
@@ -351,8 +439,8 @@ function App(props: { config: Config }) {
 }
 
 function Header(props: {
-  workspace: WorkspaceData;
-  loading: boolean;
+  repository?: string;
+  isDemo: boolean;
   view: View;
   narrow: boolean;
   onBack: () => void;
@@ -369,11 +457,7 @@ function Header(props: {
         paddingRight={2}
       >
         <box flexDirection="row" gap={1}>
-          <BrandWordmark />
-          <text fg={theme.subtle}>/</text>
-          <text fg={theme.primaryBright} attributes={TextAttributes.BOLD}>
-            gh flow
-          </text>
+          <ProductBrand />
           <Show when={props.view === "detail"}>
             <text fg={theme.subtle}>/</text>
             <text fg={theme.muted} onMouseUp={props.onBack}>
@@ -382,16 +466,12 @@ function Header(props: {
           </Show>
         </box>
         <box flexDirection="row" gap={2}>
-          <Show when={!props.narrow}>
-            <text fg={theme.muted}>{props.workspace.repository}</text>
+          <Show when={!props.narrow && props.repository}>
+            <text fg={theme.muted}>{props.repository}</text>
           </Show>
-          <text fg={props.loading ? theme.warning : theme.success}>
-            {props.loading
-              ? "◒ connecting"
-              : props.workspace.source === "github"
-                ? "● live"
-                : "● demo"}
-          </text>
+          <Show when={props.isDemo}>
+            <text fg={theme.warning}>demo</text>
+          </Show>
         </box>
       </box>
       <box paddingLeft={1} paddingRight={1}>
@@ -413,11 +493,130 @@ function BrandWordmark() {
   );
 }
 
+function ProductBrand() {
+  return (
+    <box flexDirection="row" gap={1}>
+      <BrandWordmark />
+      <text fg={theme.subtle}>/</text>
+      <text fg={theme.primaryBright} attributes={TextAttributes.BOLD}>
+        gh flow
+      </text>
+    </box>
+  );
+}
+
+const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+function Spinner() {
+  const [frame, setFrame] = createSignal(0);
+
+  onMount(() => {
+    const timer = setInterval(
+      () => setFrame((current) => (current + 1) % spinnerFrames.length),
+      80,
+    );
+    onCleanup(() => clearInterval(timer));
+  });
+
+  return <text fg={theme.primary}>{spinnerFrames[frame()]}</text>;
+}
+
+function StartupState(props: { phase: LoadPhase; repository?: string }) {
+  const label = () =>
+    props.phase === "repository"
+      ? "Finding your GitHub workspace"
+      : "Loading pull requests";
+
+  return (
+    <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
+      <ProductBrand />
+      <box flexDirection="row" gap={1} paddingTop={1}>
+        <Spinner />
+        <text fg={theme.text}>{label()}</text>
+      </box>
+      <Show when={props.repository}>
+        <text fg={theme.subtle}>{props.repository}</text>
+      </Show>
+    </box>
+  );
+}
+
+function EmptyWorkspace(props: {
+  repository?: string;
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  return (
+    <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
+      <ProductBrand />
+      <text fg={theme.success} attributes={TextAttributes.BOLD}>
+        ✓ You are all caught up
+      </text>
+      <text fg={theme.muted}>
+        {props.repository
+          ? `${props.repository} has no open pull requests.`
+          : "This repository has no open pull requests."}
+      </text>
+      <box flexDirection="row" gap={1} paddingTop={1}>
+        <Show
+          when={props.refreshing}
+          fallback={<text fg={theme.primary}>↻</text>}
+        >
+          <Spinner />
+        </Show>
+        <text fg={theme.primaryBright} onMouseUp={props.onRefresh}>
+          {props.refreshing ? "Checking again…" : "[r] Check again"}
+        </text>
+      </box>
+    </box>
+  );
+}
+
+function LoadError(props: {
+  repository?: string;
+  message: string;
+  onRetry: () => void;
+  onDemo: () => void;
+}) {
+  return (
+    <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
+      <ProductBrand />
+      <text fg={theme.danger} attributes={TextAttributes.BOLD}>
+        GitHub could not be loaded
+      </text>
+      <Show when={props.repository}>
+        <text fg={theme.muted}>{props.repository}</text>
+      </Show>
+      <box
+        width="80%"
+        maxWidth={72}
+        paddingLeft={2}
+        paddingRight={2}
+        paddingTop={1}
+        paddingBottom={1}
+        marginTop={1}
+        backgroundColor={theme.panel}
+        border={["left"]}
+        borderColor={theme.danger}
+      >
+        <text fg={theme.muted}>{props.message}</text>
+      </box>
+      <box flexDirection="row" gap={3} paddingTop={1}>
+        <text fg={theme.primaryBright} onMouseUp={props.onRetry}>
+          [r] Retry
+        </text>
+        <text fg={theme.warning} onMouseUp={props.onDemo}>
+          [d] Open safe demo
+        </text>
+      </box>
+    </box>
+  );
+}
+
 function Inbox(props: {
   workspace: WorkspaceData;
   selected: number;
   dense: boolean;
-  loading: boolean;
   onSelect: (index: number) => void;
 }) {
   return (
@@ -427,11 +626,7 @@ function Inbox(props: {
           What needs your attention?
         </text>
         <text fg={theme.muted}>
-          {props.loading
-            ? "Looking for work you can move forward…"
-            : props.workspace.pullRequests.length === 0
-              ? "Nothing urgent. You are all caught up."
-              : `${props.workspace.pullRequests.length} open pull request${props.workspace.pullRequests.length === 1 ? "" : "s"} · start with the highlighted one`}
+          {`${props.workspace.pullRequests.length} open pull request${props.workspace.pullRequests.length === 1 ? "" : "s"} · start with the highlighted one`}
         </text>
       </box>
       <scrollbox flexGrow={1} scrollbarOptions={{ visible: false }}>
@@ -474,16 +669,6 @@ function Inbox(props: {
             );
           }}
         </For>
-        <Show
-          when={!props.loading && props.workspace.pullRequests.length === 0}
-        >
-          <box flexGrow={1} alignItems="center" paddingTop={3}>
-            <text fg={theme.success}>✓ No open pull requests</text>
-            <text fg={theme.muted}>
-              Press ctrl+r whenever you want to check again.
-            </text>
-          </box>
-        </Show>
       </scrollbox>
     </box>
   );
@@ -748,6 +933,7 @@ function DetailSection(props: {
 
 function StatusBar(props: {
   toast: string;
+  status: WorkspaceStatus;
   view: View;
   dense: boolean;
   narrow: boolean;
@@ -775,25 +961,48 @@ function StatusBar(props: {
           <text fg={theme.muted}>{props.toast}</text>
         </Show>
         <box flexDirection="row" gap={2}>
-          <Show when={props.view === "inbox"}>
-            <text fg={theme.muted}>
-              <span style={{ fg: theme.primaryBright }}>↑↓</span> move
-            </text>
-            <text fg={theme.muted}>
-              <span style={{ fg: theme.primaryBright }}>enter</span> open
-            </text>
-          </Show>
-          <Show when={props.view === "detail"}>
-            <text fg={theme.muted}>
-              <span style={{ fg: theme.primaryBright }}>esc</span> back
-            </text>
-          </Show>
-          <text fg={theme.muted}>
-            <span style={{ fg: theme.primaryBright }}>/</span> actions
-          </text>
-          <text fg={theme.muted}>
-            <span style={{ fg: theme.primaryBright }}>?</span> help
-          </text>
+          <Switch>
+            <Match when={props.status === "loading"}>
+              <text fg={theme.muted}>Please wait</text>
+            </Match>
+            <Match when={props.status === "error"}>
+              <text fg={theme.muted}>
+                <span style={{ fg: theme.primaryBright }}>r</span> retry
+              </text>
+              <text fg={theme.muted}>
+                <span style={{ fg: theme.warning }}>d</span> demo
+              </text>
+            </Match>
+            <Match when={props.status === "empty"}>
+              <text fg={theme.muted}>
+                <span style={{ fg: theme.primaryBright }}>r</span> refresh
+              </text>
+              <text fg={theme.muted}>
+                <span style={{ fg: theme.primaryBright }}>?</span> help
+              </text>
+            </Match>
+            <Match when={props.status === "ready"}>
+              <Show when={props.view === "inbox"}>
+                <text fg={theme.muted}>
+                  <span style={{ fg: theme.primaryBright }}>↑↓</span> move
+                </text>
+                <text fg={theme.muted}>
+                  <span style={{ fg: theme.primaryBright }}>enter</span> open
+                </text>
+              </Show>
+              <Show when={props.view === "detail"}>
+                <text fg={theme.muted}>
+                  <span style={{ fg: theme.primaryBright }}>esc</span> back
+                </text>
+              </Show>
+              <text fg={theme.muted}>
+                <span style={{ fg: theme.primaryBright }}>/</span> actions
+              </text>
+              <text fg={theme.muted}>
+                <span style={{ fg: theme.primaryBright }}>?</span> help
+              </text>
+            </Match>
+          </Switch>
           <text fg={theme.muted}>
             <span style={{ fg: theme.primaryBright }}>q</span> quit
           </text>

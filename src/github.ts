@@ -1,4 +1,5 @@
 import type { Check, PullRequest, WorkspaceData } from "./domain";
+import type { LoadPhase } from "./workspace-state";
 
 type GhResult = { stdout: string; stderr: string; exitCode: number };
 
@@ -130,8 +131,11 @@ const fields = [
 export async function loadWorkspace(
   repository?: string,
   selectedNumber?: number,
+  onProgress?: (progress: { phase: LoadPhase; repository?: string }) => void,
 ): Promise<WorkspaceData> {
+  onProgress?.({ phase: "repository", repository });
   const resolved = await resolveRepository(repository);
+  onProgress?.({ phase: "pullRequests", repository: resolved });
   const args = selectedNumber
     ? [
         "pr",
