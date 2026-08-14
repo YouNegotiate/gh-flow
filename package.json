@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "gh-flow",
+  "version": "0.1.0",
+  "description": "A task-first terminal workspace for GitHub, built as a gh extension.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "bun@1.3.14",
+  "scripts": {
+    "dev": "bun run src/index.tsx --demo",
+    "start": "bun run src/index.tsx",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun run script/build.ts"
+  },
+  "dependencies": {
+    "@opentui/core": "0.4.5",
+    "@opentui/solid": "0.4.5",
+    "fuzzysort": "3.1.0",
+    "solid-js": "1.9.12",
+    "zod": "4.1.8"
+  },
+  "devDependencies": {
+    "@tsconfig/bun": "1.0.9",
+    "@types/bun": "1.3.14",
+    "prettier": "3.6.2",
+    "typescript": "5.8.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YouNegotiate/gh-flow.git"
+  }
+}
