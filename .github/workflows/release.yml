@@ -42,6 +42,8 @@ jobs:
       - run: bun test
       - name: Build native extension
         shell: bash
+        env:
+          GH_FLOW_VERSION: ${{ github.ref_name }}
         run: bun run script/build.ts "dist/gh-flow_${GITHUB_REF_NAME}_${{ matrix.asset }}${{ matrix.extension }}"
       - uses: actions/upload-artifact@v4
         with:

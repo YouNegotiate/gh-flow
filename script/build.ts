@@ -2,14 +2,19 @@
 
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin";
 import path from "node:path";
+import { developmentVersion, normalizeVersion } from "../src/version";
 
 const output = process.argv[2] ?? "dist/gh-flow";
 const outputDirectory = path.dirname(output);
 const outputName = path.basename(output);
+const version = normalizeVersion(Bun.env.GH_FLOW_VERSION ?? developmentVersion);
 const result = await Bun.build({
   entrypoints: [path.resolve(import.meta.dir, "../src/index.tsx")],
   outdir: outputDirectory,
   plugins: [createSolidTransformPlugin()],
+  define: {
+    __GH_FLOW_VERSION__: JSON.stringify(version),
+  },
   compile: {
     outfile: outputName,
     autoloadBunfig: false,
@@ -24,4 +29,4 @@ if (!result.success) {
   process.exit(1);
 }
 
-console.log(`Built ${output}`);
+console.log(`Built ${output} (${version})`);

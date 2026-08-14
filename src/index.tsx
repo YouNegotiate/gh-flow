@@ -3,8 +3,7 @@
 import { parseCLI, usage } from "./cli";
 import { doctor } from "./github";
 import { runTUI } from "./app";
-
-const version = "0.1.0-dev";
+import { version } from "./version";
 
 async function main() {
   const parsed = parseCLI(Bun.argv.slice(2));
