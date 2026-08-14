@@ -9,6 +9,7 @@ import { describeStackContext, loadStackContext } from "./stack";
 import type { LoadPhase } from "./workspace-state";
 
 type GhResult = { stdout: string; stderr: string; exitCode: number };
+export type GhRunner = (args: string[]) => Promise<GhResult>;
 
 async function gh(args: string[]): Promise<GhResult> {
   const process = Bun.spawn(["gh", ...args], {
@@ -24,13 +25,16 @@ async function gh(args: string[]): Promise<GhResult> {
   return { stdout, stderr, exitCode };
 }
 
-export async function executeActionPlan(action: ActionPlan): Promise<string> {
+export async function executeActionPlan(
+  action: ActionPlan,
+  runGh: GhRunner = gh,
+): Promise<string> {
   if (action.id !== "merge-pr")
     throw new Error(`Unsupported GitHub action: ${action.id}`);
   if (action.equivalentCommand[0] !== "gh")
     throw new Error("GitHub actions must use the gh executable");
 
-  const result = await gh(action.equivalentCommand.slice(1));
+  const result = await runGh(action.equivalentCommand.slice(1));
   if (result.exitCode !== 0)
     throw new Error(
       result.stderr.trim() ||

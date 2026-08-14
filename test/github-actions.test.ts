@@ -1,7 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
 import { mergePlan } from "../src/actions";
 import type { PullRequest } from "../src/domain";
 import { executeActionPlan } from "../src/github";
@@ -25,53 +22,29 @@ const pullRequest: PullRequest = {
 };
 
 describe("executeActionPlan", () => {
-  let directory = "";
-  let originalPath: string | undefined;
-  let capture = "";
-
-  beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), "gh-flow-actions-"));
-    capture = join(directory, "arguments.txt");
-    await writeFile(
-      join(directory, "gh"),
-      `#!/bin/sh
-printf '%s\\n' "$*" > "$GH_FLOW_TEST_CAPTURE"
-if [ "$GH_FLOW_TEST_FAIL" = "1" ]; then
-  printf '%s\\n' 'merge denied by GitHub' >&2
-  exit 1
-fi
-printf '%s\\n' 'merged'
-`,
-      "utf8",
-    );
-    await chmod(join(directory, "gh"), 0o755);
-    originalPath = Bun.env.PATH;
-    Bun.env.PATH = `${directory}:${originalPath ?? ""}`;
-    Bun.env.GH_FLOW_TEST_CAPTURE = capture;
-  });
-
-  afterAll(async () => {
-    Bun.env.PATH = originalPath;
-    delete Bun.env.GH_FLOW_TEST_CAPTURE;
-    delete Bun.env.GH_FLOW_TEST_FAIL;
-    await rm(directory, { recursive: true, force: true });
-  });
-
   test("executes the exact confirmed gh argument array", async () => {
-    delete Bun.env.GH_FLOW_TEST_FAIL;
-    const result = await executeActionPlan(mergePlan(pullRequest));
+    const calls: string[][] = [];
+    const result = await executeActionPlan(
+      mergePlan(pullRequest),
+      async (args) => {
+        calls.push(args);
+        return { stdout: "merged\n", stderr: "", exitCode: 0 };
+      },
+    );
 
     expect(result).toBe("merged");
-    expect((await readFile(capture, "utf8")).trim()).toBe(
-      "pr merge 184 --repo YouNegotiate/gh-flow --merge",
-    );
+    expect(calls).toEqual([
+      ["pr", "merge", "184", "--repo", "YouNegotiate/gh-flow", "--merge"],
+    ]);
   });
 
   test("returns GitHub's error for the toast and confirmation dialog", async () => {
-    Bun.env.GH_FLOW_TEST_FAIL = "1";
-
-    await expect(executeActionPlan(mergePlan(pullRequest))).rejects.toThrow(
-      "merge denied by GitHub",
-    );
+    await expect(
+      executeActionPlan(mergePlan(pullRequest), async () => ({
+        stdout: "",
+        stderr: "merge denied by GitHub\n",
+        exitCode: 1,
+      })),
+    ).rejects.toThrow("merge denied by GitHub");
   });
 });
