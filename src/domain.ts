@@ -27,6 +27,25 @@ export const pullRequestSchema = z.object({
 export type Check = z.infer<typeof checkSchema>;
 export type PullRequest = z.infer<typeof pullRequestSchema>;
 
+export type ChangedFileStatus =
+  | "added"
+  | "modified"
+  | "removed"
+  | "renamed"
+  | "copied"
+  | "changed"
+  | "unchanged"
+  | "unknown";
+
+export type ChangedFile = {
+  path: string;
+  previousPath?: string;
+  status: ChangedFileStatus;
+  additions: number;
+  deletions: number;
+  patch?: string;
+};
+
 export type StackPullRequestState = "OPEN" | "MERGED" | "QUEUED" | "UNKNOWN";
 
 export type StackPullRequest = {

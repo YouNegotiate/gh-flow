@@ -1,5 +1,7 @@
 import type {
   ActionPlan,
+  ChangedFile,
+  ChangedFileStatus,
   Check,
   PullRequest,
   StackContext,
@@ -42,6 +44,66 @@ export async function executeActionPlan(
         `${action.title} failed with exit code ${result.exitCode}`,
     );
   return result.stdout.trim();
+}
+
+const changedFileStatuses = new Set<ChangedFileStatus>([
+  "added",
+  "modified",
+  "removed",
+  "renamed",
+  "copied",
+  "changed",
+  "unchanged",
+  "unknown",
+]);
+
+function normalizeChangedFile(value: Record<string, unknown>): ChangedFile {
+  const rawStatus = String(value.status ?? "unknown").toLowerCase();
+  return {
+    path: String(value.path ?? "unknown"),
+    previousPath:
+      typeof value.previousPath === "string" ? value.previousPath : undefined,
+    status: changedFileStatuses.has(rawStatus as ChangedFileStatus)
+      ? (rawStatus as ChangedFileStatus)
+      : "unknown",
+    additions: Number(value.additions ?? 0),
+    deletions: Number(value.deletions ?? 0),
+    patch: typeof value.patch === "string" ? value.patch : undefined,
+  };
+}
+
+export function parseChangedFiles(output: string): ChangedFile[] {
+  return output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => normalizeChangedFile(JSON.parse(line)));
+}
+
+export async function loadPullRequestFiles(
+  repository: string,
+  number: number,
+  runGh: GhRunner = gh,
+): Promise<ChangedFile[]> {
+  const result = await runGh([
+    "api",
+    `repos/${repository}/pulls/${number}/files`,
+    "--paginate",
+    "--jq",
+    ".[] | {path: .filename, previousPath: .previous_filename, status, additions, deletions, patch}",
+  ]);
+  if (result.exitCode !== 0)
+    throw new Error(
+      result.stderr.trim() ||
+        result.stdout.trim() ||
+        "GitHub could not load changed files",
+    );
+
+  try {
+    return parseChangedFiles(result.stdout);
+  } catch {
+    throw new Error("GitHub returned changed files in an unexpected format");
+  }
 }
 
 function checkStatus(value: Record<string, unknown>): Check["status"] {
