@@ -38,6 +38,7 @@ GitHub CLI treats a repository named `gh-flow` as the `gh flow` command. For rem
 - Reject missing, empty, duplicate, or unexpected release assets before publishing.
 - Generate SHA-256 checksums and build-provenance attestations.
 - Keep release binaries free of source-map sidecars.
+- Run each compiled binary's version and help commands before publishing.
 - Keep CI green on every supported operating system.
 - Ensure startup failures contain no tokens, repository secrets, or raw environment data.
 
@@ -51,15 +52,16 @@ GitHub CLI treats a repository named `gh-flow` as the `gh flow` command. For rem
 ### 3. First release
 
 - Tag `v0.1.0` from a green `main` commit.
-- Build and publish all native assets through GitHub Actions.
-- Run a clean installation smoke test with `gh extension install YouNegotiate/gh-flow --pin v0.1.0`.
-- Verify `gh flow version`, `gh flow --help`, and startup on macOS, Linux, and Windows.
-- Verify `gh extension upgrade flow` and `gh extension remove flow`.
+- Build and publish all native assets through GitHub Actions while the repository is private.
+- In isolated config and data directories, run `gh extension install YouNegotiate/gh-flow --pin v0.1.0` on every supported platform.
+- Verify the exact tagged version, help output, and removal without using a developer's installed extensions.
+- Make the repository public only after the private release installation matrix passes.
 
 ### 4. General availability
 
 - Document the one-line install command in the README.
 - Publish release notes with supported platforms and known limitations.
+- Repeat installation without authentication after the repository becomes public.
 - Confirm the extension appears in `gh extension search` through the `gh-extension` topic.
 - Keep GitHub writes preview-only until their confirmation and audit lifecycle is complete.
 

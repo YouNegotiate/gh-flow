@@ -13,10 +13,13 @@ jobs:
   test:
     strategy:
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        include:
+          - os: ubuntu-latest
+            extension: ""
+          - os: macos-latest
+            extension: ""
+          - os: windows-latest
+            extension: .exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -26,4 +29,15 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
-      - run: bun run build
+      - name: Build native smoke binary
+        shell: bash
+        env:
+          GH_FLOW_BINARY: dist/gh-flow-smoke${{ matrix.extension }}
+          GH_FLOW_RELEASE: "1"
+          GH_FLOW_VERSION: v0.0.0-smoke
+        run: bun run script/build.ts "$GH_FLOW_BINARY"
+      - name: Smoke test native extension
+        shell: bash
+        env:
+          GH_FLOW_BINARY: dist/gh-flow-smoke${{ matrix.extension }}
+        run: bash script/smoke-cli.sh v0.0.0-smoke "$GH_FLOW_BINARY"
