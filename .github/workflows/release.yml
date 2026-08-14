@@ -50,7 +50,7 @@ jobs:
         env:
           GH_FLOW_BINARY: dist/gh-flow_${{ github.ref_name }}_${{ matrix.asset }}${{ matrix.extension }}
         run: bash script/smoke-cli.sh "$GITHUB_REF_NAME" "$GH_FLOW_BINARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: gh-flow-${{ matrix.asset }}
           path: dist/gh-flow_${{ github.ref_name }}_${{ matrix.asset }}${{ matrix.extension }}
