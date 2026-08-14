@@ -24,14 +24,14 @@ Release binaries will not require Bun. Development checkouts use the root launch
 
 ```bash
 bun install
-./gh-flow --demo
+./gh-flow
 ```
 
 Install the checkout as a local `gh` extension:
 
 ```bash
 gh extension install .
-gh flow --demo
+gh flow
 ```
 
 Use live data from the current repository or an explicit repository:
@@ -42,7 +42,7 @@ gh flow --repo YouNegotiate/younegotiate-backend
 gh flow pr 42 --repo OWNER/REPO
 ```
 
-All GitHub reads run through your existing `gh` authentication. If live context is unavailable, the TUI explains the failure and offers an explicit safe demo workspace.
+All GitHub reads run through your existing `gh` authentication. If repository context or GitHub access is unavailable, the TUI explains the failure and offers a retry without displaying invented data.
 
 ## Stacked pull requests
 

@@ -1,0 +1,71 @@
+# Distribution plan
+
+## Goal
+
+Anyone with GitHub CLI can install a native gh-flow binary and run it without Bun:
+
+```bash
+gh extension install YouNegotiate/gh-flow
+gh flow
+```
+
+GitHub CLI treats a repository named `gh-flow` as the `gh flow` command. For remote installs it prefers a compatible binary attached to the latest release; without a release it falls back to cloning the repository as a script extension.
+
+## Release contract
+
+- Repository: `YouNegotiate/gh-flow`
+- Visibility: public
+- License: MIT
+- Discovery topic: `gh-extension`
+- Version tags: semantic versions such as `v0.1.0`
+- Supported assets:
+  - Linux amd64
+  - Linux arm64
+  - macOS amd64
+  - macOS arm64
+  - Windows amd64
+- Runtime dependency: GitHub CLI only; release binaries embed Bun and OpenTUI
+- Update path: `gh extension upgrade flow`
+- Removal path: `gh extension remove flow`
+
+## Milestones
+
+### 1. Release readiness
+
+- Inject the tag version into the compiled executable.
+- Keep asset names compatible with GitHub CLI's OS and architecture matching.
+- Generate checksums and build-provenance attestations.
+- Keep CI green on every supported operating system.
+- Ensure startup failures contain no tokens, repository secrets, or raw environment data.
+
+### 2. Public repository readiness
+
+- Change visibility from private to public only after a source and history audit.
+- Verify README, MIT license, security policy, topics, and repository description.
+- Add contribution and code-of-conduct guidance.
+- Enable dependency and secret scanning where available.
+
+### 3. First release
+
+- Tag `v0.1.0` from a green `main` commit.
+- Build and publish all native assets through GitHub Actions.
+- Run a clean installation smoke test with `gh extension install YouNegotiate/gh-flow --pin v0.1.0`.
+- Verify `gh flow version`, `gh flow --help`, and startup on macOS, Linux, and Windows.
+- Verify `gh extension upgrade flow` and `gh extension remove flow`.
+
+### 4. General availability
+
+- Document the one-line install command in the README.
+- Publish release notes with supported platforms and known limitations.
+- Confirm the extension appears in `gh extension search` through the `gh-extension` topic.
+- Keep GitHub writes preview-only until their confirmation and audit lifecycle is complete.
+
+## Approval gates
+
+The following external changes require an explicit release decision:
+
+1. Make `YouNegotiate/gh-flow` public.
+2. Create and push the `v0.1.0` tag.
+3. Publish the first GitHub release.
+
+Until all three happen, local development installs remain available through `gh extension install .`.

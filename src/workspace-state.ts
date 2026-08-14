@@ -1,5 +1,4 @@
 import type { Config } from "./cli";
-import { demoWorkspace } from "./demo";
 import type { WorkspaceData } from "./domain";
 
 export type WorkspaceStatus = "loading" | "ready" | "empty" | "error";
@@ -15,19 +14,8 @@ export type InitialWorkspaceState = {
 };
 
 export function initialWorkspaceState(
-  config: Pick<Config, "demo" | "repository" | "pullRequest">,
+  config: Pick<Config, "repository">,
 ): InitialWorkspaceState {
-  if (config.demo) {
-    const workspace = demoWorkspace(config.repository, config.pullRequest);
-    return {
-      workspace,
-      status: "ready",
-      phase: "pullRequests",
-      repository: workspace.repository,
-      toast: "Safe demo — nothing can change on GitHub",
-    };
-  }
-
   return {
     workspace: undefined,
     status: "loading",

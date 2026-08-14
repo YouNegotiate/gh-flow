@@ -25,7 +25,6 @@ import { createStore } from "solid-js/store";
 import { mergePlan } from "./actions";
 import type { Config } from "./cli";
 import { commands, filterCommands, type Command } from "./commands";
-import { demoWorkspace } from "./demo";
 import type {
   ActionPlan,
   Check,
@@ -118,11 +117,6 @@ function App(props: { config: Config }) {
   const narrow = createMemo(() => dimensions().width < 96);
 
   async function refresh() {
-    if (store.workspace?.source === "demo") {
-      setStore("toast", "Demo refreshed — nothing changed on GitHub");
-      return;
-    }
-
     const startup = !store.workspace;
     if (startup) {
       setStore("status", "loading");
@@ -182,23 +176,8 @@ function App(props: { config: Config }) {
     }
   }
 
-  function openDemo() {
-    const workspace = demoWorkspace(
-      store.repository ?? props.config.repository,
-      props.config.pullRequest,
-    );
-    setStore("workspace", workspace);
-    setStore("repository", workspace.repository);
-    setStore("status", "ready");
-    setStore("error", undefined);
-    setStore("selected", 0);
-    setStore("stackSelected", 0);
-    setStore("view", props.config.pullRequest ? "detail" : "inbox");
-    setStore("toast", "Safe demo — nothing can change on GitHub");
-  }
-
   onMount(() => {
-    if (!props.config.demo) void refresh();
+    void refresh();
   });
 
   function openOverlay(overlay: Overlay) {
@@ -377,7 +356,6 @@ function App(props: { config: Config }) {
     if (store.status === "error") {
       if (key.name === "r" || (key.ctrl && key.name === "r"))
         return void refresh();
-      if (key.name === "d") return openDemo();
       if (key.name === "?") return openOverlay("help");
       return;
     }
@@ -439,7 +417,6 @@ function App(props: { config: Config }) {
     >
       <Header
         repository={store.repository}
-        isDemo={store.workspace?.source === "demo"}
         view={store.view}
         narrow={narrow()}
         onBack={() =>
@@ -461,7 +438,6 @@ function App(props: { config: Config }) {
                 repository={store.repository}
                 message={store.error ?? "GitHub could not be reached."}
                 onRetry={() => void refresh()}
-                onDemo={openDemo}
               />
             </Match>
             <Match
@@ -558,7 +534,6 @@ function App(props: { config: Config }) {
 
 function Header(props: {
   repository?: string;
-  isDemo: boolean;
   view: View;
   narrow: boolean;
   onBack: () => void;
@@ -586,9 +561,6 @@ function Header(props: {
         <box flexDirection="row" gap={2}>
           <Show when={!props.narrow && props.repository}>
             <text fg={theme.muted}>{props.repository}</text>
-          </Show>
-          <Show when={props.isDemo}>
-            <text fg={theme.warning}>demo</text>
           </Show>
         </box>
       </box>
@@ -711,7 +683,6 @@ function LoadError(props: {
   repository?: string;
   message: string;
   onRetry: () => void;
-  onDemo: () => void;
 }) {
   return (
     <box flexGrow={1} alignItems="center" justifyContent="center" gap={1}>
@@ -736,12 +707,9 @@ function LoadError(props: {
       >
         <text fg={theme.muted}>{props.message}</text>
       </box>
-      <box flexDirection="row" gap={3} paddingTop={1}>
+      <box flexDirection="row" paddingTop={1}>
         <text fg={theme.primaryBright} onMouseUp={props.onRetry}>
           [r] Retry
-        </text>
-        <text fg={theme.warning} onMouseUp={props.onDemo}>
-          [d] Open safe demo
         </text>
       </box>
     </box>
@@ -1180,21 +1148,13 @@ function DetailSection(props: {
               -{props.pullRequest.deletions}
             </span>
           </text>
-          <FileRow
-            name="app/Actions/SettlementOffer.php"
-            added={42}
-            removed={8}
-          />
-          <FileRow
-            name="resources/views/offers/summary.blade.php"
-            added={86}
-            removed={21}
-          />
-          <FileRow
-            name="tests/Feature/SettlementOfferTest.php"
-            added={97}
-            removed={4}
-          />
+          <text fg={theme.muted}>
+            File-level details are not loaded in this version.
+          </text>
+          <text fg={theme.subtle}>
+            gh pr view {props.pullRequest.number} --repo{" "}
+            {props.pullRequest.repository} --web
+          </text>
         </box>
       </Match>
       <Match when={props.section === "conversation"}>
@@ -1202,24 +1162,13 @@ function DetailSection(props: {
           <text fg={theme.text} attributes={TextAttributes.BOLD}>
             Conversation
           </text>
-          <Timeline
-            author={props.pullRequest.author}
-            marker="●"
-            tone={theme.primary}
-            text="opened this pull request"
-          />
-          <Timeline
-            author="reviewer"
-            marker="◆"
-            tone={theme.accent}
-            text="asked for clarification"
-          />
-          <Timeline
-            author={props.pullRequest.author}
-            marker="●"
-            tone={theme.success}
-            text="pushed an update · 12 minutes ago"
-          />
+          <text fg={theme.muted}>
+            Comments and review threads are not loaded in this version.
+          </text>
+          <text fg={theme.subtle}>
+            gh pr view {props.pullRequest.number} --repo{" "}
+            {props.pullRequest.repository} --comments
+          </text>
         </box>
       </Match>
       <Match when={props.section === "review"}>
@@ -1279,9 +1228,6 @@ function StatusBar(props: {
             <Match when={props.status === "error"}>
               <text fg={theme.muted}>
                 <span style={{ fg: theme.primaryBright }}>r</span> retry
-              </text>
-              <text fg={theme.muted}>
-                <span style={{ fg: theme.warning }}>d</span> demo
               </text>
             </Match>
             <Match when={props.status === "empty"}>
@@ -1574,41 +1520,6 @@ function CheckRow(props: { check: Check }) {
         <span style={{ fg: tone() }}>{marker()}</span> {props.check.name}
       </text>
       <text fg={theme.muted}>{props.check.detail}</text>
-    </box>
-  );
-}
-
-function FileRow(props: { name: string; added: number; removed: number }) {
-  return (
-    <box
-      flexDirection="row"
-      justifyContent="space-between"
-      backgroundColor={theme.panel}
-      paddingLeft={1}
-      paddingRight={1}
-    >
-      <text fg={theme.text}>{props.name}</text>
-      <text>
-        <span style={{ fg: theme.success }}>+{props.added}</span>{" "}
-        <span style={{ fg: theme.danger }}>-{props.removed}</span>
-      </text>
-    </box>
-  );
-}
-
-function Timeline(props: {
-  author: string;
-  marker: string;
-  tone: string;
-  text: string;
-}) {
-  return (
-    <box flexDirection="row" gap={1}>
-      <text fg={props.tone}>{props.marker}</text>
-      <text fg={theme.text}>
-        <b>{props.author}</b>{" "}
-        <span style={{ fg: theme.muted }}>{props.text}</span>
-      </text>
     </box>
   );
 }

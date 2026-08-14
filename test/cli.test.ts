@@ -8,16 +8,8 @@ describe("parseCLI", () => {
       config: {
         repository: "YouNegotiate/backend",
         pullRequest: 42,
-        demo: false,
         mouse: true,
       },
-    });
-  });
-
-  test("supports a safe demo workspace", () => {
-    expect(parseCLI(["--demo", "--no-mouse"])).toEqual({
-      command: "tui",
-      config: { demo: true, mouse: false },
     });
   });
 

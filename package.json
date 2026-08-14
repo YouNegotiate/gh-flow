@@ -8,7 +8,7 @@
   "license": "MIT",
   "packageManager": "bun@1.3.14",
   "scripts": {
-    "dev": "bun run src/index.tsx --demo",
+    "dev": "bun run src/index.tsx",
     "start": "bun run src/index.tsx",
     "test": "bun test",
     "typecheck": "tsc --noEmit",

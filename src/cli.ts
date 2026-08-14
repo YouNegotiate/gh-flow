@@ -1,7 +1,6 @@
 export type Config = {
   repository?: string;
   pullRequest?: number;
-  demo: boolean;
   mouse: boolean;
 };
 
@@ -18,7 +17,7 @@ export function parseCLI(args: string[]): ParsedCLI {
     return { command: "version" };
   if (args[0] === "doctor") return { command: "doctor" };
 
-  const config: Config = { demo: false, mouse: true };
+  const config: Config = { mouse: true };
   const positional: string[] = [];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -30,10 +29,6 @@ export function parseCLI(args: string[]): ParsedCLI {
     }
     if (arg.startsWith("--repo=")) {
       config.repository = arg.slice("--repo=".length);
-      continue;
-    }
-    if (arg === "--demo") {
-      config.demo = true;
       continue;
     }
     if (arg === "--no-mouse") {
@@ -64,7 +59,7 @@ export function parseCLI(args: string[]): ParsedCLI {
 export const usage = `gh-flow — a task-first GitHub workspace
 
 Usage:
-  gh flow [--repo OWNER/REPO] [--demo] [--no-mouse]
+  gh flow [--repo OWNER/REPO] [--no-mouse]
   gh flow pr [NUMBER] [--repo OWNER/REPO]
   gh flow review [NUMBER] [--repo OWNER/REPO]
   gh flow doctor

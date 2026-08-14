@@ -174,7 +174,6 @@ export async function loadWorkspace(
   return {
     repository: resolved,
     pullRequests: values.map((value) => normalizePullRequest(resolved, value)),
-    source: "github",
     stack,
   };
 }

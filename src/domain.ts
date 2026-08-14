@@ -68,7 +68,6 @@ export type StackContext =
 export type WorkspaceData = {
   repository: string;
   pullRequests: PullRequest[];
-  source: "github" | "demo";
   stack?: StackContext;
   notice?: string;
 };
