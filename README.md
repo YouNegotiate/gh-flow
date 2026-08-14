@@ -84,11 +84,13 @@ gh flow doctor
 - `Ctrl+P` or `/`: open the command palette
 - `?`: contextual help
 - `j` / `k`: move between pull requests
+- `PageUp` / `PageDown`: move one visible page
+- `Home` / `End`: jump to the first or last item
 - `Enter`: open the highlighted pull request
 - `s`: open the current stacked pull requests
 - `Esc` or `b`: return to the attention queue
 - `o`, `v`, `f`, `c`, `r`: jump to a section
-- `m`: preview the merge confirmation
+- `m`: review the target and confirm a GitHub merge
 - `q`: quit
 
 ## Development
@@ -115,4 +117,4 @@ The product and interface are purpose-built for GitHub workflows, with interacti
 
 ## Status
 
-Early alpha foundation. GitHub reads are live; consequential writes remain preview-only until the execution and audit lifecycle is complete.
+Early alpha foundation. GitHub reads are live. The merge write action shows its target, effects, and equivalent `gh` command, requires explicit confirmation, reports progress through a visible toast, refreshes the workspace, and records a sanitized local audit event.

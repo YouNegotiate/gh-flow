@@ -7,6 +7,7 @@
 - `src/app.tsx`: SolidJS application state, responsive layouts, keyboard/mouse input, overlays, and rendering.
 - `src/commands.ts`: the single registry used by the command palette and direct shortcuts.
 - `src/actions.ts`: action plans, risk, reversibility, confirmations, and expected effects.
+- `src/audit.ts`: sanitized local action outcomes without command output or credentials.
 - `src/domain.ts`: transport-independent GitHub domain models and runtime validation.
 - `src/github.ts`: safe `gh` subprocess integration, normalization, and diagnostics.
 - `src/stack.ts`: optional `gh stack view --json` adapter, tolerant parsing, and capability states.
@@ -33,6 +34,8 @@ Every GitHub mutation follows the same lifecycle:
 6. Execute and stream progress.
 7. Refresh affected data.
 8. Record a sanitized session event.
+
+Action outcomes are appended to `${XDG_STATE_HOME:-~/.local/state}/gh-flow/actions.jsonl`. The record contains only the timestamp, action identifier, target, and outcome.
 
 ## Progressive interface
 

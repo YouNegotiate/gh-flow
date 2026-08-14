@@ -66,6 +66,7 @@ Usage:
   gh flow version
 
 Keys:
-  ctrl+p or /  commands      j/k  pull requests
-  tab or h/l   sections      ?    help
+  ctrl+p or /  actions       j/k or ↑/↓  move
+  pgup/pgdn    page          o/v/f/c/r   sections
+  ?            help          q           quit
 `;
