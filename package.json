@@ -18,7 +18,7 @@
     "@opentui/core": "0.4.5",
     "@opentui/solid": "0.4.5",
     "fuzzysort": "3.1.0",
-    "solid-js": "1.9.12",
+    "solid-js": "1.9.15",
     "zod": "4.1.8"
   },
   "devDependencies": {
