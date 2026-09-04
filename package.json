@@ -15,7 +15,7 @@
     "build": "bun run script/build.ts"
   },
   "dependencies": {
-    "@opentui/core": "0.4.5",
+    "@opentui/core": "0.5.10",
     "@opentui/solid": "0.4.5",
     "fuzzysort": "3.1.0",
     "solid-js": "1.9.12",
